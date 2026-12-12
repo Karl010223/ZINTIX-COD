@@ -191,38 +191,22 @@ inline std::uint64_t get_refdef_ptr(ReadFn fn, void* ctx, std::uint64_t base) {
     return is_heap(p) ? p : 0;
 }
 
-// ---- Emulator-basierte Decryption ----
-// Fuehrt die game-eigenen decrypt-stubs via Mini-x86-Emulator aus.
-// Kein Reverse-Engineering der Routinen noetig — der Emulator liest die
-// Instruktionen via DMA und emuliert sie lokal.
-#include "DecryptEmulator.h"
-
-// Decrypt via Emulator: fuehrt den Dispatcher aus der im Game den
-// verschluesselten Pointer entschluesselt.
+// ---- Decrypt-Routinen Build 0x6B0298F1 ----
+// TODO: hier kommen die echten C++ decrypt-routinen rein
+// sobald sie reversed oder vom dev geliefert werden.
 inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
-    emu::DecryptEmulator emu(fn, ctx, base, peb);
-    std::uint64_t result = emu.run_decrypt(decrypt_rva::stub_client_info);
-    if (is_heap(result)) return result;
-    // Fallback: direkt lesen (manchmal unverschluesselt)
-    const std::uint64_t enc = rd<std::uint64_t>(fn, ctx, base + decrypt_rva::client_info_enc);
-    if (is_heap(enc)) return enc;
+    // Placeholder — braucht echte Routine
     return 0;
 }
 
 inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
 {
-    emu::DecryptEmulator emu(fn, ctx, base, peb);
-    std::uint64_t result = emu.run_decrypt(decrypt_rva::stub_client_base, client_info);
-    if (is_heap(result)) return result;
     return 0;
 }
 
 inline std::uint64_t decrypt_bone_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
-    emu::DecryptEmulator emu(fn, ctx, base, peb);
-    std::uint64_t result = emu.run_decrypt(decrypt_rva::stub_bone_base);
-    if (is_heap(result)) return result;
     return 0;
 }
 
