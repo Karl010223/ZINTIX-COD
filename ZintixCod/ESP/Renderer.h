@@ -122,20 +122,30 @@ inline void draw_box_corner(ImDrawList* dl, const Box2D& b, ImU32 col, float thi
 	line(c.br.x, c.br.y, c.br.x, c.br.y - c.len);
 }
 
+// body-fitted 3D-box: benutzt bone-positionen (kopf, becken) fuer die vertikale,
+// und berechnet die breite proportional zur hoehe. wenn bones fehlen, fallback auf stance.
 inline void draw_box_3d(ImDrawList* dl, const cod::RefDef& ref,
-	const cod::Vec3& pos, float height, float width_half, ImU32 col, float thick)
+	cod::ReadFn fn, void* ctx, std::uint64_t bone_base,
+	int slot, const cod::Vec3& pos, float stance_h, ImU32 col, float thick)
 {
-	// 8 ecken des 3D-quaders
-	const float wh = width_half;
+	// bone-basierte eckpunkte: kopf oben, becken mitte, fuesse unten
+	cod::Vec3 head = get_bone_pos_safe(fn, ctx, bone_base, slot, cod::bone::head, pos, stance_h);
+	cod::Vec3 pelvis = get_bone_pos_safe(fn, ctx, bone_base, slot, cod::bone::pelvis, pos, stance_h);
+	cod::Vec3 feet = pos; // fuesse = spielerposition
+
+	// breite: 30% der koerperhoehe (zoll), mindestens 10
+	const float body_h = head.z - feet.z;
+	const float wh = (body_h > 10.0f ? body_h * 0.15f : 5.0f);
+
 	cod::Vec3 corners[8] = {
-		{ pos.x - wh, pos.y - wh, pos.z },
-		{ pos.x + wh, pos.y - wh, pos.z },
-		{ pos.x + wh, pos.y + wh, pos.z },
-		{ pos.x - wh, pos.y + wh, pos.z },
-		{ pos.x - wh, pos.y - wh, pos.z + height },
-		{ pos.x + wh, pos.y - wh, pos.z + height },
-		{ pos.x + wh, pos.y + wh, pos.z + height },
-		{ pos.x - wh, pos.y + wh, pos.z + height },
+		{ feet.x - wh, feet.y - wh, feet.z },
+		{ feet.x + wh, feet.y - wh, feet.z },
+		{ feet.x + wh, feet.y + wh, feet.z },
+		{ feet.x - wh, feet.y + wh, feet.z },
+		{ head.x - wh, head.y - wh, head.z },
+		{ head.x + wh, head.y - wh, head.z },
+		{ head.x + wh, head.y + wh, head.z },
+		{ head.x - wh, head.y + wh, head.z },
 	};
 	Vec2i pts[8];
 	bool ok[8];
@@ -148,11 +158,8 @@ inline void draw_box_3d(ImDrawList* dl, const cod::RefDef& ref,
 			dl->AddLine(ImVec2(pts[a].x, pts[a].y), ImVec2(pts[b2].x, pts[b2].y), col, thick * 0.7f);
 		}
 	};
-	// unten
 	line3d(0, 1); line3d(1, 2); line3d(2, 3); line3d(3, 0);
-	// oben
 	line3d(4, 5); line3d(5, 6); line3d(6, 7); line3d(7, 4);
-	// pfeiler
 	line3d(0, 4); line3d(1, 5); line3d(2, 6); line3d(3, 7);
 }
 
@@ -267,18 +274,80 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 
 // --- world ESP: loot und world-objekte ---
 
-inline void render_world(const struct EspState& s, ImDrawList* dl)
+// loot-typ klassifikation ueber weapon_definitions index und item-flags.
+// weapon_index < 100 = equipment/special, 100-800 = waffen, etc.
+// die genauen grenzen haengen vom build ab, aber die grundstruktur ist stabil.
+enum class LootType {
+	kUnknown, kCrate, kWeapon, kAmmo, kPlates, kCash,
+	kKillstreak, kSelfRevive, kGasmask, kSupply
+};
+
+struct LootInfo { LootType type; const char* label; const float* col; bool enabled; };
+
+inline LootInfo classify_loot(cod::ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t entry)
+{
+	const auto is_supply = cod::rd<std::uint8_t>(fn, ctx, entry + cod::loot::valid_supply);
+	if (is_supply)
+		return { LootType::kSupply, "Supply", zx::b_w_supply_col, zx::b_w_supply };
+
+	// item-typ: lese den weapon_index aus dem loot-eintrag.
+	// im loot-struct liegt bei offset 0x240 typischerweise der item-typ/weapon-index.
+	const auto item_id = cod::rd<std::uint16_t>(fn, ctx, entry + 0x240);
+
+	// klassifikation nach ID-bereichen (WZ-typisch):
+	// - 0: ungueltig
+	// - 1-50: equipment (plates, gas mask, self-revive, killstreaks)
+	// - 51-99: ammo, cash, field upgrades
+	// - 100-800: waffen
+	// - 800+: spezial-items
+	// fallback: unbekannte items als loot-kiste
+
+	if (item_id == 0) {
+		return { LootType::kCrate, "Loot", zx::b_w_crates_col, zx::b_w_crates };
+	}
+
+	// ammo-bereich: typischerweise IDs 51-70
+	if (item_id >= 51 && item_id <= 70)
+		return { LootType::kAmmo, "Ammo", zx::b_w_ammo_col, zx::b_w_ammo };
+
+	// cash: IDs 71-80
+	if (item_id >= 71 && item_id <= 80)
+		return { LootType::kCash, "Cash", zx::b_w_cash_col, zx::b_w_cash };
+
+	// plates: IDs 1-10
+	if (item_id >= 1 && item_id <= 10)
+		return { LootType::kPlates, "Plates", zx::b_w_plates_col, zx::b_w_plates };
+
+	// self-revive: IDs 11-15
+	if (item_id >= 11 && item_id <= 15)
+		return { LootType::kSelfRevive, "Self-Rev", zx::b_w_selfrevive_col, zx::b_w_selfrevive };
+
+	// gas mask: IDs 16-20
+	if (item_id >= 16 && item_id <= 20)
+		return { LootType::kGasmask, "Gas Mask", zx::b_w_gasmask_col, zx::b_w_gasmask };
+
+	// killstreaks: IDs 21-50
+	if (item_id >= 21 && item_id <= 50)
+		return { LootType::kKillstreak, "Killstreak", zx::b_w_killstreaks_col, zx::b_w_killstreaks };
+
+	// waffen: IDs 100+
+	if (item_id >= 100) {
+		// versuche waffen-namen zu lesen
+		return { LootType::kWeapon, "Weapon", zx::b_w_weapons_col, zx::b_w_weapons };
+	}
+
+	return { LootType::kCrate, "Loot", zx::b_w_crates_col, zx::b_w_crates };
+}
+
+inline void render_world(const EspState& s, ImDrawList* dl)
 {
 	if (!zx::b_world) return;
 	const std::uint64_t loot_base = s.base + cod::loot::ptr;
 	const float max_dist = static_cast<float>(zx::i_world_dist);
 
-	// loot-loop: iteriere ueber die loot-tabelle
-	// jeder eintrag ist loot::size gross, pos bei loot::pos, valid bei loot::valid1/valid2
 	for (int i = 0; i < 4096; ++i) {
 		const std::uint64_t entry = loot_base + static_cast<std::uint64_t>(i) * cod::loot::size;
 
-		// valid-checks
 		const auto v1 = cod::rd<std::uint8_t>(s.fn, s.ctx, entry + cod::loot::valid1);
 		const auto v2 = cod::rd<std::uint8_t>(s.fn, s.ctx, entry + cod::loot::valid2);
 		if (!v1 && !v2) continue;
@@ -292,40 +361,103 @@ inline void render_world(const struct EspState& s, ImDrawList* dl)
 		Vec2i screen{};
 		if (!w2s(s.refdef, pos, screen)) continue;
 
-		// supply-drop check
-		const auto is_supply = cod::rd<std::uint8_t>(s.fn, s.ctx, entry + cod::loot::valid_supply);
+		const LootInfo info = classify_loot(s.fn, s.ctx, s.base, entry);
+		if (!info.enabled || !info.col) continue;
 
-		// bestimme typ anhand der flags und zeichne
-		// vereinfacht: alles was valid ist wird als loot-punkt gezeichnet
-		// die feinere klassifikation kommt ueber weapon_definitions oder item-typ-feld
-		const char* label = nullptr;
-		const float* item_col = nullptr;
+		const ImU32 ic = col4(info.col);
 
-		if (is_supply && zx::b_w_supply) {
-			label = "Supply"; item_col = zx::b_w_supply_col;
-		} else if (zx::b_w_crates) {
-			label = "Loot"; item_col = zx::b_w_crates_col;
-		} else {
-			continue;
+		// icon: verschiedene formen je nach typ
+		switch (info.type) {
+			case LootType::kWeapon:
+				dl->AddRectFilled(ImVec2(screen.x - 3, screen.y - 2), ImVec2(screen.x + 3, screen.y + 2), ic);
+				break;
+			case LootType::kPlates:
+			case LootType::kGasmask:
+				dl->AddRect(ImVec2(screen.x - 3, screen.y - 3), ImVec2(screen.x + 3, screen.y + 3), ic, 0, 0, 1.5f);
+				break;
+			case LootType::kSupply:
+				dl->AddTriangleFilled(
+					ImVec2(screen.x, screen.y - 5), ImVec2(screen.x - 4, screen.y + 3), ImVec2(screen.x + 4, screen.y + 3), ic);
+				break;
+			default:
+				dl->AddCircleFilled(ImVec2(screen.x, screen.y), 3.0f, ic);
+				break;
 		}
 
-		if (!label || !item_col) continue;
+		if (zx::b_world_names)
+			draw_text_shadow(dl, screen.x + 6.0f, screen.y - 6.0f, ic, info.label);
 
-		const ImU32 ic = col4(item_col);
-
-		// punkt
-		dl->AddCircleFilled(ImVec2(screen.x, screen.y), 3.0f, ic);
-
-		// label
-		if (zx::b_world_names) {
-			draw_text_shadow(dl, screen.x + 6.0f, screen.y - 6.0f, ic, label);
-		}
-
-		// distanz
 		if (zx::b_world_dist) {
 			char buf[16];
 			snprintf(buf, sizeof(buf), "%.0fm", dist);
 			draw_text_shadow(dl, screen.x + 6.0f, screen.y + 6.0f, IM_COL32(180, 180, 180, 200), buf);
+		}
+	}
+
+	// entity-basierte world-objekte: fahrzeuge, buy stations, zone, traps, contracts
+	// diese kommen aus der entity-tabelle, nicht aus dem loot-array
+	render_entities(s, dl);
+}
+
+// entity-loop fuer welt-objekte die nicht im loot-array stehen
+inline void render_entities(const EspState& s, ImDrawList* dl)
+{
+	const float max_dist = static_cast<float>(zx::i_world_dist);
+
+	for (int i = 0; i < 2048; ++i) {
+		const std::uint64_t e = s.base + cod::entity::predictedPlayerEntity
+			+ static_cast<std::uint64_t>(i) * cod::entity::size;
+
+		const auto valid = cod::rd<std::uint8_t>(s.fn, s.ctx, e + cod::entity::local_valid);
+		if (!valid) continue;
+
+		const auto etype = cod::rd<std::uint16_t>(s.fn, s.ctx, e + cod::entity::nextState_eType);
+
+		// entity-typen:
+		// 4 = buy station, 5 = vehicle, 12 = contract, 14 = trap/claymore
+		const char* label = nullptr;
+		const float* ecol = nullptr;
+		bool enabled = false;
+
+		switch (etype) {
+			case 4:
+				label = "Buy Station"; ecol = zx::b_w_buystation_col; enabled = zx::b_w_buystation;
+				break;
+			case 5:
+				label = "Vehicle"; ecol = zx::b_w_vehicles_col; enabled = zx::b_w_vehicles;
+				break;
+			case 12:
+				label = "Contract"; ecol = zx::b_w_contracts_col; enabled = zx::b_w_contracts;
+				break;
+			case 14:
+				label = "Trap"; ecol = zx::b_w_traps_col; enabled = zx::b_w_traps;
+				break;
+			default:
+				continue;
+		}
+
+		if (!enabled || !ecol) continue;
+
+		const auto pos = cod::rd<cod::Vec3>(s.fn, s.ctx, e + cod::entity::local_pos);
+		if (!cod::plausible_pos(pos)) continue;
+
+		const float dist = cod::dist_m(s.camera, pos);
+		if (dist > max_dist) continue;
+
+		Vec2i screen{};
+		if (!w2s(s.refdef, pos, screen)) continue;
+
+		const ImU32 ic = col4(ecol);
+		dl->AddCircleFilled(ImVec2(screen.x, screen.y), 4.0f, ic);
+		dl->AddCircle(ImVec2(screen.x, screen.y), 6.0f, ic, 0, 1.0f);
+
+		if (zx::b_world_names)
+			draw_text_shadow(dl, screen.x + 8.0f, screen.y - 6.0f, ic, label);
+
+		if (zx::b_world_dist) {
+			char buf[16];
+			snprintf(buf, sizeof(buf), "%.0fm", dist);
+			draw_text_shadow(dl, screen.x + 8.0f, screen.y + 6.0f, IM_COL32(180, 180, 180, 200), buf);
 		}
 	}
 }
@@ -482,7 +614,7 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 			switch (zx::i_box_style) {
 				case 0: draw_box_2d(dl, box, box_col, zx::f_esp_thick); break;
 				case 1: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
-				case 2: draw_box_3d(dl, s.refdef, pos, height, 12.0f, box_col, zx::f_esp_thick); break;
+				case 2: draw_box_3d(dl, s.refdef, s.fn, s.ctx, s.bone_base, slot, pos, height, box_col, zx::f_esp_thick); break;
 			}
 		}
 

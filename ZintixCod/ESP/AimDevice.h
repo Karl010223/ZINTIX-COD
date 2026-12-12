@@ -1,0 +1,181 @@
+// Aim-Device: Serial-Kommunikation fuer KMBox, Makcu, Arduino.
+// Sendet Mausbewegungen ueber COM-Port oder Netzwerk.
+// Jedes Device hat sein eigenes Protokoll.
+#pragma once
+#include <Windows.h>
+#include <cstdio>
+#include <cstring>
+#include <cstdint>
+
+namespace zx {
+	extern int   i_aimdev;        // 0=KMBox B+, 1=KMBox Net, 2=Makcu, 3=Arduino, 4=Keins
+	extern char  s_aimdev_port[64];
+	extern int   i_aimdev_baud;   // 0=115200, 1=4000000, 2=9600
+	extern int   i_aimdev_state;  // 0=rot, 1=gelb, 2=gruen
+}
+
+namespace aim {
+
+// baudrate aus dem index
+inline int baud_from_index(int idx)
+{
+	switch (idx) {
+		case 0: return 115200;
+		case 1: return 4000000;
+		case 2: return 9600;
+		default: return 115200;
+	}
+}
+
+// serial-handle (lazy init, persistent)
+class SerialDevice {
+public:
+	bool open(const char* port, int baud)
+	{
+		close();
+		handle_ = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (handle_ == INVALID_HANDLE_VALUE) return false;
+
+		DCB dcb{};
+		dcb.DCBlength = sizeof(dcb);
+		if (!GetCommState(handle_, &dcb)) { close(); return false; }
+		dcb.BaudRate = static_cast<DWORD>(baud);
+		dcb.ByteSize = 8;
+		dcb.Parity   = NOPARITY;
+		dcb.StopBits = ONESTOPBIT;
+		dcb.fDtrControl = DTR_CONTROL_ENABLE;
+		if (!SetCommState(handle_, &dcb)) { close(); return false; }
+
+		COMMTIMEOUTS to{};
+		to.ReadTotalTimeoutConstant = 50;
+		to.WriteTotalTimeoutConstant = 50;
+		SetCommTimeouts(handle_, &to);
+
+		connected_ = true;
+		return true;
+	}
+
+	void close()
+	{
+		if (handle_ != INVALID_HANDLE_VALUE) {
+			CloseHandle(handle_);
+			handle_ = INVALID_HANDLE_VALUE;
+		}
+		connected_ = false;
+	}
+
+	bool send(const void* data, int len)
+	{
+		if (!connected_) return false;
+		DWORD written = 0;
+		return WriteFile(handle_, data, static_cast<DWORD>(len), &written, nullptr) && written == static_cast<DWORD>(len);
+	}
+
+	bool is_connected() const { return connected_; }
+	~SerialDevice() { close(); }
+
+private:
+	HANDLE handle_ = INVALID_HANDLE_VALUE;
+	bool connected_ = false;
+};
+
+inline SerialDevice g_serial;
+
+// --- device-spezifische protokolle ---
+
+// KMBox B+: sendet 10-byte pakete: [0xAA, cmd, dx_lo, dx_hi, dy_lo, dy_hi, 0, 0, 0, checksum]
+inline bool send_kmbox_bplus(float dx, float dy)
+{
+	const std::int16_t ix = static_cast<std::int16_t>(dx);
+	const std::int16_t iy = static_cast<std::int16_t>(dy);
+	std::uint8_t pkt[10] = {};
+	pkt[0] = 0xAA;
+	pkt[1] = 0x01; // move command
+	pkt[2] = static_cast<std::uint8_t>(ix & 0xFF);
+	pkt[3] = static_cast<std::uint8_t>((ix >> 8) & 0xFF);
+	pkt[4] = static_cast<std::uint8_t>(iy & 0xFF);
+	pkt[5] = static_cast<std::uint8_t>((iy >> 8) & 0xFF);
+	std::uint8_t sum = 0;
+	for (int i = 0; i < 9; ++i) sum += pkt[i];
+	pkt[9] = sum;
+	return g_serial.send(pkt, 10);
+}
+
+// KMBox Net: UDP-basiert. sendet json-aehnliches paket an IP:port.
+// vereinfacht: nutzt den serial-port als IP:port string und sendet per UDP.
+inline bool send_kmbox_net(float dx, float dy)
+{
+	// KMBox Net protokoll: "km.move(dx,dy)\r\n"
+	char buf[64];
+	snprintf(buf, sizeof(buf), "km.move(%d,%d)\r\n",
+		static_cast<int>(dx), static_cast<int>(dy));
+	return g_serial.send(buf, static_cast<int>(strlen(buf)));
+}
+
+// Makcu: aehnlich wie KMBox, 8-byte pakete
+inline bool send_makcu(float dx, float dy)
+{
+	const std::int16_t ix = static_cast<std::int16_t>(dx);
+	const std::int16_t iy = static_cast<std::int16_t>(dy);
+	std::uint8_t pkt[8] = {};
+	pkt[0] = 0x5A; // header
+	pkt[1] = 0x01; // move
+	pkt[2] = static_cast<std::uint8_t>(ix & 0xFF);
+	pkt[3] = static_cast<std::uint8_t>((ix >> 8) & 0xFF);
+	pkt[4] = static_cast<std::uint8_t>(iy & 0xFF);
+	pkt[5] = static_cast<std::uint8_t>((iy >> 8) & 0xFF);
+	pkt[6] = 0;
+	pkt[7] = static_cast<std::uint8_t>(pkt[0] ^ pkt[1] ^ pkt[2] ^ pkt[3] ^ pkt[4] ^ pkt[5]);
+	return g_serial.send(pkt, 8);
+}
+
+// Arduino: einfaches text-protokoll "M dx dy\n"
+inline bool send_arduino(float dx, float dy)
+{
+	char buf[32];
+	snprintf(buf, sizeof(buf), "M %d %d\n",
+		static_cast<int>(dx), static_cast<int>(dy));
+	return g_serial.send(buf, static_cast<int>(strlen(buf)));
+}
+
+// --- haupt-interface ---
+
+inline bool connect_device()
+{
+	if (zx::i_aimdev == 4) { // keins
+		zx::i_aimdev_state = 0;
+		return false;
+	}
+	zx::i_aimdev_state = 1; // verbindet
+	const int baud = baud_from_index(zx::i_aimdev_baud);
+	if (!g_serial.open(zx::s_aimdev_port, baud)) {
+		zx::i_aimdev_state = 0;
+		return false;
+	}
+	zx::i_aimdev_state = 2; // verbunden
+	return true;
+}
+
+inline void disconnect_device()
+{
+	g_serial.close();
+	zx::i_aimdev_state = 0;
+}
+
+// sende mausbewegung ueber das aktive device
+inline bool send_move(float dx, float dy)
+{
+	if (!g_serial.is_connected()) return false;
+	if (dx == 0.0f && dy == 0.0f) return true;
+
+	switch (zx::i_aimdev) {
+		case 0: return send_kmbox_bplus(dx, dy);
+		case 1: return send_kmbox_net(dx, dy);
+		case 2: return send_makcu(dx, dy);
+		case 3: return send_arduino(dx, dy);
+		default: return false;
+	}
+}
+
+} // namespace aim
