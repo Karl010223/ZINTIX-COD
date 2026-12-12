@@ -1,10 +1,10 @@
-// Call of Duty (Warzone) SDK: Offsets und Entschluesselung aus dem Offsets-Export.
-// Quelle: docs/offsets-source.md, unveraendert uebernommen.
+// Call of Duty (Warzone) SDK: Offsets fuer Build 0x6B0296AE
+// Globals aktualisiert via Zintix Offset Dumper (pattern-scan + RIP-referenz-scan).
 //
-// ACHTUNG, UNGEPRUEFT: Der Export nennt zwei Zeitstempel. "Decrypt (Steam 0x6A6D4AEF)" mit
-// Live-Probe vom 2026-08-15 gilt fuer die Entschluesselung, globals::timestamp ist 0x6AFCCA2C.
-// Ob beide zum selben Build gehoeren, zeigt erst der PE-Zeitstempel des laufenden Spiels
-// (das Probe-Programm gibt ihn aus).
+// ACHTUNG: Die Decrypt-Routinen (decrypt_client_info, decrypt_client_base, decrypt_bone_base)
+// sind noch vom alten Build (0x6A6D4AEF) und funktionieren NICHT mit dem neuen Build.
+// Die Routinen muessen aus IDA/Ghidra oder einem UC-Paste fuer Build 0x6B0296AE aktualisiert werden.
+// Struct-Offsets (player::size, bone::offset etc.) sind ebenfalls noch ungeprueft.
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -13,33 +13,35 @@
 
 namespace cod {
 
+// Build 0x6B0296AE — globals via Dumper (pattern-scan + ref-scan)
 struct globals {
-    inline static constexpr uintptr_t timestamp             = 0x6AFCCA2C;
-    inline static constexpr uintptr_t ref_def               =  0xE5429B0;
-    inline static constexpr uintptr_t name_array            =  0xE5F5758;
-    inline static constexpr uintptr_t camera_base           =  0xE05A8E0;
-    inline static constexpr uintptr_t game_mode             =  0xD47AFC0;
-    inline static constexpr uintptr_t weapon_definitions    =  0xE269D70;
-    inline static constexpr uintptr_t loot_ptr              =  0xF491CC8;
-    inline static constexpr uintptr_t distribute            =  0x116001D0;
-    inline static constexpr uintptr_t lobby_data            =  0xE0D8CE8;
-    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0;
+    inline static constexpr uintptr_t timestamp             = 0x6B0296AE;
+    inline static constexpr uintptr_t ref_def               =  0xE56B990; // refscan delta=+167904
+    inline static constexpr uintptr_t name_array            =  0xE5E8320; // refscan delta=-54328, 41 refs
+    inline static constexpr uintptr_t camera_base           =  0xE05A8E0; // refscan delta=0 (unveraendert)
+    inline static constexpr uintptr_t game_mode             = 0x120B8138; // pattern-scan
+    inline static constexpr uintptr_t weapon_definitions    =  0xE261A40; // refscan delta=-33584
+    inline static constexpr uintptr_t loot_ptr              =  0xF4BC5A8; // refscan delta=+174304
+    inline static constexpr uintptr_t distribute            =  0xDFEB838; // pattern-scan
+    inline static constexpr uintptr_t lobby_data            =  0xE0DA8F0; // refscan delta=+7176
+    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // TODO: nicht gescannt, alter Wert
 };
 
+// Build 0x6B0296AE — decrypt RVAs via Dumper ref-scan
 struct decrypt_rva {
-    inline static constexpr uintptr_t client_info_enc  =  0xEB72B98;
-    inline static constexpr uintptr_t client_info_key  =  0xD92F779;
-    inline static constexpr uintptr_t client_base_enc  =   0x23CDA8;
-    inline static constexpr uintptr_t client_base_key  =  0xD92F7AA;
-    inline static constexpr uintptr_t bone_enc         = 0x12EC3488;
-    inline static constexpr uintptr_t bone_key         =  0xD92F89D;
-    inline static constexpr uintptr_t stub_client_info =  0x3DBE51D;
-    inline static constexpr uintptr_t stub_client_base =  0x3BF9F27;
-    inline static constexpr uintptr_t stub_bone_base   =  0x75A19DE;
+    inline static constexpr uintptr_t client_info_enc  =  0xEB1CF70; // refscan delta=-351272
+    inline static constexpr uintptr_t client_info_key  =  0xD92E880; // refscan delta=-3833
+    inline static constexpr uintptr_t client_base_enc  =   0x23CDA8; // TODO: nicht gescannt, alter Wert
+    inline static constexpr uintptr_t client_base_key  =  0xD92E880; // refscan delta=-3882
+    inline static constexpr uintptr_t bone_enc         = 0x12EE2050; // refscan delta=+125896
+    inline static constexpr uintptr_t bone_key         =  0xD92E880; // refscan delta=-4125
+    inline static constexpr uintptr_t stub_client_info =  0x3DBE51D; // TODO: nicht gefunden, alter Wert
+    inline static constexpr uintptr_t stub_client_base =  0x3BF9F27; // TODO: nicht gefunden, alter Wert
+    inline static constexpr uintptr_t stub_bone_base   =  0x75A19DE; // TODO: nicht gefunden, alter Wert
 };
 
 struct camera {
-    inline static constexpr uintptr_t base     = 0xE05A8E0;
+    inline static constexpr uintptr_t base     = 0xE05A8E0; // unveraendert (refscan delta=0)
     inline static constexpr uintptr_t pos      =     0x20C;
     inline static constexpr uintptr_t pos_enc  =     0x160;
     inline static constexpr uintptr_t pos_key  =     0x16C;
@@ -91,7 +93,7 @@ struct entity {
 };
 
 struct name_array {
-    inline static constexpr uintptr_t ptr          = 0xE5F5758;
+    inline static constexpr uintptr_t ptr          = 0xE5E8320; // refscan
     inline static constexpr uintptr_t pos          =    0x3038;
     inline static constexpr uintptr_t size         =      0xD0;
     inline static constexpr uintptr_t entry_name   =      0x10;
@@ -100,7 +102,7 @@ struct name_array {
 };
 
 struct loot {
-    inline static constexpr uintptr_t ptr          = 0xF491CC8;
+    inline static constexpr uintptr_t ptr          = 0xF4BC5A8; // refscan
     inline static constexpr uintptr_t size         =     0x890;
     inline static constexpr uintptr_t pos          =     0x178;
     inline static constexpr uintptr_t valid1       =     0x868;
@@ -109,7 +111,7 @@ struct loot {
 };
 
 struct lobby {
-    inline static constexpr uintptr_t data                    = 0xE0D8CE8;
+    inline static constexpr uintptr_t data                    = 0xE0DA8F0; // refscan
     inline static constexpr uintptr_t Party_GetMemberPlatform = 0x30D3460;
     inline static constexpr uintptr_t members                 =    0x20E8;
     inline static constexpr uintptr_t member_size             =     0x160;
@@ -182,8 +184,10 @@ inline std::uint64_t get_refdef_ptr(ReadFn fn, void* ctx, std::uint64_t base) {
     return is_heap(p) ? p : 0;
 }
 
-// ---- Live STEAM decrypts (0x6A6D4AEF) ----
-// Blonde94 / UC steam 0x6A6D4AEF — MUST use rdx = ~peb (not base).
+// ---- ALTE STEAM decrypts (0x6A6D4AEF) — VERALTET! ----
+// Diese Routinen sind fuer Build 0x6A6D4AEF und funktionieren NICHT mit 0x6B0296AE.
+// Die Konstanten, Shifts und Operationen aendern sich mit jedem Game-Update.
+// Neue Routinen muessen aus IDA/Ghidra oder UC-Paste extrahiert werden.
 // mode: 0=~peb  1=peb  2=base  3=0  (0 is correct; others for probe only)
 inline std::uint64_t decrypt_client_info_mode(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, int mode)
 {
