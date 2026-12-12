@@ -187,12 +187,110 @@ inline std::uint64_t get_refdef_ptr(ReadFn fn, void* ctx, std::uint64_t base) {
     return is_heap(p) ? p : 0;
 }
 
-// ---- ALTE STEAM decrypts (0x6A6D4AEF) — VERALTET! ----
-// Diese Routinen sind fuer Build 0x6A6D4AEF und funktionieren NICHT mit 0x6B0296AE.
-// Die Konstanten, Shifts und Operationen aendern sich mit jedem Game-Update.
-// Neue Routinen muessen aus IDA/Ghidra oder UC-Paste extrahiert werden.
+// ---- Build 0x6B0296AE: Tabellen-basierte Decryption ----
+// Die neuen Decrypt-Funktionen schreiben Ergebnisse in Tabellen im .data Segment.
+// Statt die obfuskierten Routinen zu replizieren, lesen wir die Tabelle direkt.
+// Das Spiel befuellt die Tabellen bei jedem Frame-Zugriff.
+struct decrypt_table {
+    // Ergebnis-Tabellen der Decrypt-Funktionen (store [rip+X] Adressen aus dem Extractor)
+    struct Range { std::uint64_t start; int count; };
+    // candidate 0 (decrypt_client_base): 0x11DC50F8 - 0x11DC5190, 20 entries
+    inline static constexpr Range client_base_table = { 0x11DC50F8, 20 };
+    // candidate 2 (decrypt_client_info): 0x11DC5368 - 0x11DC5400, 20 entries
+    inline static constexpr Range client_info_table = { 0x11DC5368, 20 };
+    // candidate 3 (decrypt_bone_base): 0x11DC5530 - 0x11DC5598, 14 entries
+    inline static constexpr Range bone_base_table = { 0x11DC5530, 14 };
+    // candidate 4/5 (zusaetzliche decrypt): 0x11DC55C0 - 0x11DC5638, 16 entries
+    inline static constexpr Range extra_table = { 0x11DC55C0, 16 };
+};
+
+// Scannt eine Decrypt-Tabelle und gibt den ersten gueltigen Heap-Pointer zurueck.
+// shortcut: brute-force ueber alle entries, upgrade zu index-berechnung wenn PEB-schema bekannt
+inline std::uint64_t decrypt_from_table(ReadFn fn, void* ctx, std::uint64_t base,
+                                         const decrypt_table::Range& tbl)
+{
+    for (int i = 0; i < tbl.count; ++i) {
+        const std::uint64_t v = rd<std::uint64_t>(fn, ctx, base + tbl.start + i * 8);
+        if (is_heap(v)) return v;
+    }
+    return 0;
+}
+
+// Neue decrypt_client_info: liest aus Tabelle, faellt zurueck auf alte Routine
+inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+{
+    // 1) Tabellen-Read (Build 0x6B0296AE)
+    const std::uint64_t from_table = decrypt_from_table(fn, ctx, base, decrypt_table::client_info_table);
+    if (from_table) return from_table;
+    // 2) Fallback: direkt aus enc-pointer
+    const std::uint64_t enc = rd<std::uint64_t>(fn, ctx, base + decrypt_rva::client_info_enc);
+    if (is_heap(enc)) return enc; // manchmal unverschluesselt im Speicher
+    return 0;
+}
+
+// Neue decrypt_client_base: liest aus Tabelle
+inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
+{
+    // 1) Tabellen-Read
+    const std::uint64_t from_table = decrypt_from_table(fn, ctx, base, decrypt_table::client_base_table);
+    if (from_table) return from_table;
+    // 2) Versuche auch die extra tabellen
+    const std::uint64_t from_extra = decrypt_from_table(fn, ctx, base, decrypt_table::extra_table);
+    if (from_extra) return from_extra;
+    return 0;
+}
+
+// Neue decrypt_bone_base: liest aus Tabelle
+inline std::uint64_t decrypt_bone_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+{
+    // 1) Tabellen-Read
+    const std::uint64_t from_table = decrypt_from_table(fn, ctx, base, decrypt_table::bone_base_table);
+    if (from_table) return from_table;
+    // 2) Extra tabelle
+    const std::uint64_t from_extra = decrypt_from_table(fn, ctx, base, decrypt_table::extra_table);
+    if (from_extra) return from_extra;
+    return 0;
+}
+
+// PEB mode probe: nicht mehr relevant bei Tabellen-Read, gibt 0 zurueck wenn Tabelle funktioniert
+inline int probe_client_info_mode(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+{
+    if (decrypt_from_table(fn, ctx, base, decrypt_table::client_info_table)) return 0;
+    return -1;
+}
+
+// Probe: welche Tabelle hat gueltige Pointer? (fuer Debugging)
+inline void probe_decrypt_tables(ReadFn fn, void* ctx, std::uint64_t base, FILE* out = nullptr)
+{
+    auto log = [&](const char* fmt, ...) {
+        va_list ap; va_start(ap, fmt);
+        if (out) { vfprintf(out, fmt, ap); fprintf(out, "\n"); }
+        else { vprintf(fmt, ap); printf("\n"); }
+        va_end(ap);
+    };
+    struct { const char* name; decrypt_table::Range range; } tables[] = {
+        {"client_base", decrypt_table::client_base_table},
+        {"client_info", decrypt_table::client_info_table},
+        {"bone_base",   decrypt_table::bone_base_table},
+        {"extra",       decrypt_table::extra_table},
+    };
+    for (auto& t : tables) {
+        log("  %s table (0x%llX, %d entries):", t.name, (unsigned long long)t.range.start, t.range.count);
+        int valid = 0;
+        for (int i = 0; i < t.range.count; ++i) {
+            const std::uint64_t v = rd<std::uint64_t>(fn, ctx, base + t.range.start + i * 8);
+            if (v && v != 0xFFFFFFFFFFFFFFFFull) {
+                log("    [%2d] 0x%llX %s", i, (unsigned long long)v, is_heap(v) ? "<-- HEAP" : "");
+                if (is_heap(v)) valid++;
+            }
+        }
+        log("    -> %d gueltige heap-pointer", valid);
+    }
+}
+
+// ---- ALTE STEAM decrypts (0x6A6D4AEF) — als Referenz behalten ----
 // mode: 0=~peb  1=peb  2=base  3=0  (0 is correct; others for probe only)
-inline std::uint64_t decrypt_client_info_mode(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, int mode)
+inline std::uint64_t decrypt_client_info_mode_OLD(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, int mode)
 {
     if (!base) return 0;
     const std::uint64_t mb = base;
@@ -228,34 +326,31 @@ inline std::uint64_t decrypt_client_info_mode(ReadFn fn, void* ctx, std::uint64_
     return rbx;
 }
 
-inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+inline std::uint64_t decrypt_client_info_OLD(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
     if (!peb) return 0;
-    // Correct path first
     {
-        const std::uint64_t p = decrypt_client_info_mode(fn, ctx, base, peb, 0);
+        const std::uint64_t p = decrypt_client_info_mode_OLD(fn, ctx, base, peb, 0);
         if (is_heap(p)) return p;
     }
-    // Fallbacks only if ~peb failed (wrong PEB?)
     for (int mode = 1; mode < 4; ++mode) {
-        const std::uint64_t p = decrypt_client_info_mode(fn, ctx, base, peb, mode);
+        const std::uint64_t p = decrypt_client_info_mode_OLD(fn, ctx, base, peb, mode);
         if (is_heap(p)) return p;
     }
     return 0;
 }
 
-// Which PEB mode produced a heap client_info (-1 = none)
-inline int probe_client_info_mode(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+inline int probe_client_info_mode_OLD(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
     for (int mode = 0; mode < 4; ++mode) {
-        if (is_heap(decrypt_client_info_mode(fn, ctx, base, peb, mode)))
+        if (is_heap(decrypt_client_info_mode_OLD(fn, ctx, base, peb, mode)))
             return mode;
     }
     return -1;
 }
- 
- 
-inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
+
+
+inline std::uint64_t decrypt_client_base_OLD(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
 {
     const std::uint64_t mb = base;
     std::uint64_t rax = mb, rbx = mb, rcx = mb, rdx = mb, rdi = mb, rsi = mb, r8 = mb, r9 = mb, r10 = mb, r11 = mb, r12 = mb, r13 = mb, r14 = mb, r15 = mb;
@@ -839,7 +934,7 @@ inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t bas
     return 0;
 }
  
-inline std::uint64_t decrypt_bone_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+inline std::uint64_t decrypt_bone_base_OLD(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
     const std::uint64_t mb = base;
     std::uint64_t rax = mb, rbx = mb, rcx = mb, rdx = mb, rdi = mb, rsi = mb, r8 = mb, r9 = mb, r10 = mb, r11 = mb, r12 = mb, r13 = mb, r14 = mb, r15 = mb;
