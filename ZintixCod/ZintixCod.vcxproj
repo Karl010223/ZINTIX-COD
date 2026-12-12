@@ -49,6 +49,7 @@
     <ClInclude Include="ESP\Aimbot.h" />
     <ClInclude Include="ESP\AimDevice.h" />
     <ClInclude Include="ESP\WebRadar.h" />
+    <ClInclude Include="ESP\ConfigSync.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
