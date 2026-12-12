@@ -28,7 +28,7 @@
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ConformanceMode>true</ConformanceMode>
       <PreprocessorDefinitions>_CONSOLE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)SDK;$(ProjectDir)UI;$(ProjectDir)ESP;$(SolutionDir)Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)SDK;$(ProjectDir)UI;$(ProjectDir)ESP;$(ProjectDir)Dumper;$(SolutionDir)Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -50,6 +50,12 @@
     <ClInclude Include="ESP\AimDevice.h" />
     <ClInclude Include="ESP\WebRadar.h" />
     <ClInclude Include="ESP\ConfigSync.h" />
+    <ClInclude Include="Dumper\PatternScan.h" />
+    <ClInclude Include="Dumper\OffsetDumper.h" />
+    <ClCompile Include="Dumper\DumperMain.cpp">
+      <ExcludedFromBuild>true</ExcludedFromBuild>
+    </ClCompile>
+    <None Include="Dumper\signatures.json" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

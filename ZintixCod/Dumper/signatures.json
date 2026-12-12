@@ -1,0 +1,80 @@
+{
+  "_info": "Zintix Offset Dumper Signatures. Pattern-Format: IDA-Style (48 8B 05 ? ? ? ?). Wenn ein Pattern nicht trifft: in IDA/Ghidra neues Pattern finden und hier eintragen.",
+  "process_names": ["cod.exe", "ModernWarfare.exe", "cod_s.exe"],
+  "globals": [
+    {
+      "name": "client_info_enc",
+      "pattern": "48 8B 05 ? ? ? ? 48 85 C0 0F 84 ? ? ? ? 48 8D 0D",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "Verschluesselter client_info pointer"
+    },
+    {
+      "name": "name_array",
+      "pattern": "48 8D 05 ? ? ? ? 48 03 C1 8B 04 10",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "Name Array fuer Spielernamen"
+    },
+    {
+      "name": "ref_def",
+      "pattern": "48 8D 0D ? ? ? ? 8B 01 35",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "RefDef (View Matrix, FOV etc.)"
+    },
+    {
+      "name": "camera_base",
+      "pattern": "48 8D 05 ? ? ? ? 48 03 C2 F3 0F 10",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "Camera Origin/Angles"
+    },
+    {
+      "name": "game_mode",
+      "pattern": "48 8D 0D ? ? ? ? E8 ? ? ? ? 48 85 C0 74 ? 80 38 00",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "Gamemode String Pointer"
+    },
+    {
+      "name": "weapon_definitions",
+      "pattern": "4C 8D 05 ? ? ? ? 46 8B 04 C0",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "Weapon Definition Table"
+    },
+    {
+      "name": "loot_ptr",
+      "pattern": "48 8B 05 ? ? ? ? 48 85 C0 74 ? 44 0F B7",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "Loot/Item Array"
+    },
+    {
+      "name": "distribute",
+      "pattern": "48 89 05 ? ? ? ? 48 8D 05 ? ? ? ? 48 89 05 ? ? ? ? C6 05",
+      "rip_offset": 3,
+      "instr_len": 7,
+      "comment": "Distribute Pointer"
+    }
+  ],
+  "decrypt_stubs": [
+    {
+      "name": "stub_client_info",
+      "pattern": "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 48 83 EC ? 65 48 8B 04 25 ? 00 00 00 48 8B E9",
+      "comment": "decrypt_client_info Funktion"
+    },
+    {
+      "name": "stub_client_base",
+      "pattern": "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 41 56 41 57 48 83 EC ? 65 48 8B 04 25 ? 00 00 00 4C 8B F1",
+      "comment": "decrypt_client_base Funktion (mit switch fuer 16 modes)"
+    },
+    {
+      "name": "stub_bone_base",
+      "pattern": "48 89 5C 24 ? 48 89 6C 24 ? 56 57 41 56 48 83 EC ? 65 48 8B 04 25 ? 00 00 00",
+      "comment": "decrypt_bone_base Funktion (mit switch fuer 16 modes)"
+    }
+  ],
+  "_howto": "1) Spiel starten, 2) ZintixDumper.exe --hexdump ausfuehren, 3) offsets_XXXX.h enthaelt die Globals, 4) decrypt_XXXX.txt enthaelt Hexdumps der Decrypt-Funktionen, 5) Hexdump in IDA laden oder manuell die Switch-Cases extrahieren"
+}
