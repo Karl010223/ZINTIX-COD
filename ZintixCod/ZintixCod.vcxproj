@@ -42,6 +42,7 @@
   <ItemGroup>
     <ClCompile Include="Main.cpp" />
     <ClInclude Include="SDK\CodSDK.h" />
+    <ClInclude Include="SDK\Entities.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

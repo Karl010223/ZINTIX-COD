@@ -7,6 +7,7 @@
 #include <string>
 #include "vmmdll.h"
 #include "CodSDK.h"
+#include "Entities.h"
 
 #pragma comment(lib, "vmm.lib")
 #pragma comment(lib, "leechcore.lib")
@@ -32,6 +33,57 @@ void Log(const char* fmt, ...)
 	va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
 	std::printf("%s\n", buf);
 	if (g_log) { std::fprintf(g_log, "%s\n", buf); std::fflush(g_log); }
+}
+
+// Spielerslots lesen und zeigen, was der Server dem Client ueberhaupt streamt.  Die Bedeutung der
+// Felder (valid, pos/pos_data, name_array) ist aus dem Export uebernommen und UNGEPRUEFT: beide
+// Positions-Lesarten stehen im Log, damit sich zeigt, welche stimmt.
+void DumpPlayers(Ctx& ctx, std::uint64_t base, std::uint64_t clientInfo, std::uint64_t clientBase,
+	const cod::Vec3& cam, cod::CullTracker& trk)
+{
+	if (!cod::is_heap(clientBase)) { Log("    spieler: client_base ungueltig, uebersprungen"); return; }
+	const std::uint64_t now = GetTickCount64();
+	const int localIdx = cod::rd<std::int32_t>(ReadMem, &ctx, clientInfo + cod::local::index);
+	constexpr int kSlots = 200;
+	const char* const labels[5] = { "<100m", "<250m", "<500m", "<1000m", ">=1000m" };
+	const float limits[4] = { 100.0f, 250.0f, 500.0f, 1000.0f };
+	int bucket[5] = {}, nValid = 0, nPos = 0, shown = 0;
+	std::uint64_t maxAge = 0;
+	for (int s = 0; s < kSlots; ++s) {
+		const std::uint64_t p = clientBase + static_cast<std::uint64_t>(s) * cod::player::size;
+		if (!cod::rd<std::uint32_t>(ReadMem, &ctx, p + cod::player::valid)) { trk.Forget(s); continue; }
+		++nValid;
+		const auto team = cod::rd<std::int32_t>(ReadMem, &ctx, p + cod::player::team);
+		const auto posPtr = cod::rd<std::uint64_t>(ReadMem, &ctx, p + cod::player::pos);
+		const auto posA = cod::rd<cod::Vec3>(ReadMem, &ctx, p + cod::player::pos);
+		cod::Vec3 posB{};
+		if (cod::is_heap(posPtr)) posB = cod::rd<cod::Vec3>(ReadMem, &ctx, posPtr + cod::player::pos_data);
+		const cod::Vec3& pos = cod::plausible_pos(posB) ? posB : posA;
+		float d = -1.0f;
+		std::uint64_t age = 0;
+		if (cod::plausible_pos(pos)) {
+			++nPos;
+			d = cod::dist_m(cam, pos);
+			age = trk.Update(s, pos, now).ageMs;
+			if (age > maxAge) maxAge = age;
+			int b = 0; while (b < 4 && d >= limits[b]) ++b;
+			++bucket[b];
+		}
+		if (shown < 12) {
+			const std::uint64_t e = base + cod::name_array::ptr + static_cast<std::uint64_t>(s) * cod::name_array::size;
+			char name[33] = {};
+			ReadMem(&ctx, e + cod::name_array::entry_name, name, 32);
+			for (char& c : name) if (c && (c < 32 || c > 126)) c = '?';
+			Log("    slot %3d%s team=%d d=%.0fm age=%llums hp=%d alive=%d posB=%s name=\"%s\"", s, s == localIdx ? " (lokal?)" : "",
+				team, d, (unsigned long long)age, cod::rd<std::int32_t>(ReadMem, &ctx, e + cod::name_array::entry_health),
+				cod::rd<std::int32_t>(ReadMem, &ctx, e + cod::name_array::entry_alive),
+				cod::plausible_pos(posB) ? "ja" : "nein", name);
+			++shown;
+		}
+	}
+	Log("    spieler: valid=%d mit_pos=%d lokal_index=%d  %s=%d %s=%d %s=%d %s=%d %s=%d  max_alter=%llums",
+		nValid, nPos, localIdx, labels[0], bucket[0], labels[1], bucket[1], labels[2], bucket[2],
+		labels[3], bucket[3], labels[4], bucket[4], (unsigned long long)maxAge);
 }
 
 } // namespace
@@ -75,6 +127,7 @@ int main(int argc, char** argv)
 		stamp == 0x6A6D4AEFu ? "passt zum Decrypt-Stand"
 		: stamp == cod::globals::timestamp ? "passt zum globals-Stand" : "PASST ZU KEINEM, Offsets veraltet");
 
+	cod::CullTracker tracker(0); // Filter aus, bis die Messung die Grenze zeigt
 	for (int i = 0; i < 10; ++i) {
 		const int mode = cod::probe_client_info_mode(ReadMem, &ctx, base, peb);
 		const auto ci = cod::decrypt_client_info(ReadMem, &ctx, base, peb);
@@ -93,6 +146,7 @@ int main(int argc, char** argv)
 		const auto cam = cod::decrypt_camera_origin(ReadMem, &ctx, base + cod::camera::base);
 		const auto raw = cod::rd<cod::Vec3>(ReadMem, &ctx, base + cod::camera::base + 0x1F4);
 		Log("    camera: dec=(%.1f %.1f %.1f) raw1F4=(%.1f %.1f %.1f)", cam.x, cam.y, cam.z, raw.x, raw.y, raw.z);
+		DumpPlayers(ctx, base, ci, cb2, cod::plausible_pos(cam) ? cam : raw, tracker);
 		Sleep(1000);
 	}
 	Log("Fertig. Bitte cod-probe.log schicken.");
