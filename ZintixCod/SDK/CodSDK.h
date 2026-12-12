@@ -35,9 +35,12 @@ struct decrypt_rva {
     inline static constexpr uintptr_t client_base_key  =  0xD92E880; // refscan delta=-3882
     inline static constexpr uintptr_t bone_enc         = 0x12EE2050; // refscan delta=+125896
     inline static constexpr uintptr_t bone_key         =  0xD92E880; // refscan delta=-4125
-    inline static constexpr uintptr_t stub_client_info =  0x3DBE51D; // TODO: nicht gefunden, alter Wert
-    inline static constexpr uintptr_t stub_client_base =  0x3BF9F27; // TODO: nicht gefunden, alter Wert
-    inline static constexpr uintptr_t stub_bone_base   =  0x75A19DE; // TODO: nicht gefunden, alter Wert
+    // Decrypt-Stubs via Auto-Extractor gefunden (Build 0x6B0296AE)
+    // Kandidaten 0-5: obfuskierte decrypt-funktionen mit Ergebnis-Tabelle ab 0x11DC50F8
+    inline static constexpr uintptr_t stub_client_info =  0x94FEA40; // candidate 2 (1-arg, PEB@+0x13)
+    inline static constexpr uintptr_t stub_client_base =  0x94F6940; // candidate 0 (2-arg, PEB@+0x15, 20 cases)
+    inline static constexpr uintptr_t stub_bone_base   =  0x9504530; // candidate 3 (PEB@+0x12, 12 cases)
+    // Alt: 0=0x94F6940, 1=0x94F7730, 2=0x94FEA40, 3=0x9504530, 4=0x9506200, 5=0x9506340
 };
 
 struct camera {
