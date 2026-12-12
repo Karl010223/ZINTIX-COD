@@ -1,0 +1,23 @@
+name: Zintix COD Build
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+        with: { msbuild-architecture: x64 }
+      - name: Release x64 bauen
+        shell: pwsh
+        run: msbuild ZintixCod.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m /nologo
+      - name: Ergebnis pruefen
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "Build\Release\ZintixCod\ZintixCod.exe")) { throw "ZintixCod.exe fehlt" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZintixCod
+          path: Build/Release/ZintixCod/
