@@ -44,7 +44,7 @@ void DumpPlayers(Ctx& ctx, std::uint64_t base, std::uint64_t clientInfo, std::ui
 	if (!cod::is_heap(clientBase)) { Log("    spieler: client_base ungueltig, uebersprungen"); return; }
 	const std::uint64_t now = GetTickCount64();
 	const int localIdx = cod::rd<std::int32_t>(ReadMem, &ctx, clientInfo + cod::local::index);
-	constexpr int kSlots = 200;
+	constexpr int kSlots = cod::kMaxSlots;
 	const char* const labels[5] = { "<100m", "<250m", "<500m", "<1000m", ">=1000m" };
 	const float limits[4] = { 100.0f, 250.0f, 500.0f, 1000.0f };
 	int bucket[5] = {}, nValid = 0, nPos = 0, shown = 0;
@@ -151,5 +151,6 @@ int main(int argc, char** argv)
 	}
 	Log("Fertig. Bitte cod-probe.log schicken.");
 	VMMDLL_Close(ctx.h);
+	if (g_log) { fclose(g_log); g_log = nullptr; }
 	return 0;
 }

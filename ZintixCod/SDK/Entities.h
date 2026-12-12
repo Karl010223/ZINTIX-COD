@@ -8,9 +8,11 @@
 #include "CodSDK.h"
 #include <cmath>
 #include <cstdint>
-#include <unordered_map>
+#include <array>
 
 namespace cod {
+
+inline constexpr int kMaxSlots = 200;
 
 inline bool finite3(const Vec3& v)
 {
@@ -43,7 +45,8 @@ public:
 
 	Info Update(int slot, const Vec3& pos, std::uint64_t nowMs)
 	{
-		auto& e = map_[slot];
+		if (slot < 0 || slot >= kMaxSlots) return { 0, false };
+		auto& e = slots_[slot];
 		const bool fresh = e.lastMoveMs == 0 || std::fabs(pos.x - e.pos.x) > 0.01f
 			|| std::fabs(pos.y - e.pos.y) > 0.01f || std::fabs(pos.z - e.pos.z) > 0.01f;
 		if (fresh) { e.pos = pos; e.lastMoveMs = nowMs; }
@@ -52,11 +55,11 @@ public:
 	}
 
 	// Slot ungueltig geworden (tot, weg, Culling): beim Wiederauftauchen von vorn zaehlen.
-	void Forget(int slot) { map_.erase(slot); }
+	void Forget(int slot) { if (slot >= 0 && slot < kMaxSlots) slots_[slot] = {}; }
 
 private:
 	struct Entry { Vec3 pos{}; std::uint64_t lastMoveMs = 0; };
-	std::unordered_map<int, Entry> map_;
+	std::array<Entry, kMaxSlots> slots_{};
 	std::uint64_t staleMs_;
 };
 

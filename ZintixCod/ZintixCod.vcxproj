@@ -28,7 +28,7 @@
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ConformanceMode>true</ConformanceMode>
       <PreprocessorDefinitions>_CONSOLE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)SDK;$(ProjectDir)UI;$(SolutionDir)Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)SDK;$(ProjectDir)UI;$(ProjectDir)ESP;$(SolutionDir)Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -43,6 +43,10 @@
     <ClCompile Include="Main.cpp" />
     <ClInclude Include="SDK\CodSDK.h" />
     <ClInclude Include="SDK\Entities.h" />
+    <ClInclude Include="UI\zintix_menu.h" />
+    <ClInclude Include="ESP\EspMath.h" />
+    <ClInclude Include="ESP\Renderer.h" />
+    <ClInclude Include="ESP\Aimbot.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -234,7 +234,7 @@ inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t bas
         const std::uint64_t p = decrypt_client_info_mode(fn, ctx, base, peb, mode);
         if (is_heap(p)) return p;
     }
-    return decrypt_client_info_mode(fn, ctx, base, peb, 0);
+    return 0;
 }
 
 // Which PEB mode produced a heap client_info (-1 = none)
