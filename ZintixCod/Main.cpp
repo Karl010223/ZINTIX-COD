@@ -127,9 +127,7 @@ int main(int argc, char** argv)
 		stamp == 0x6A6D4AEFu ? "passt zum Decrypt-Stand"
 		: stamp == cod::globals::timestamp ? "passt zum globals-Stand" : "PASST ZU KEINEM, Offsets veraltet");
 
-	// Decrypt-Tabellen proben
-	Log("\n--- Decrypt-Tabellen Probe ---");
-	cod::probe_decrypt_tables(ReadMem, &ctx, base, g_log);
+	Log("\n--- Decrypt via Emulator ---");
 
 	cod::CullTracker tracker(0); // Filter aus, bis die Messung die Grenze zeigt
 	for (int i = 0; i < 10; ++i) {
