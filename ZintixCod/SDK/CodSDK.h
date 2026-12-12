@@ -13,38 +13,44 @@
 
 namespace cod {
 
-// Build 0x6B0296AE — globals via Dumper (pattern-scan + ref-scan)
+// Build 0x6B0296AE — globals via Dumper (2. Lauf, aktuelle Werte)
 struct globals {
     inline static constexpr uintptr_t timestamp             = 0x6B0296AE;
-    inline static constexpr uintptr_t ref_def               =  0xE56B990; // refscan delta=+167904
-    inline static constexpr uintptr_t name_array            =  0xE5E8320; // refscan delta=-54328, 41 refs
-    inline static constexpr uintptr_t camera_base           =  0xE05A8E0; // refscan delta=0 (unveraendert)
-    inline static constexpr uintptr_t game_mode             = 0x120B8138; // pattern-scan
-    inline static constexpr uintptr_t weapon_definitions    =  0xE261A40; // refscan delta=-33584
-    inline static constexpr uintptr_t loot_ptr              =  0xF4BC5A8; // refscan delta=+174304
-    inline static constexpr uintptr_t distribute            =  0xDFEB838; // pattern-scan
-    inline static constexpr uintptr_t lobby_data            =  0xE0DA8F0; // refscan delta=+7176
-    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // TODO: nicht gescannt, alter Wert
+    inline static constexpr uintptr_t ref_def               =  0xC6968B8; // dumper 2
+    inline static constexpr uintptr_t name_array            =  0xE5E8320; // nicht gefunden in dump2, alter Wert
+    inline static constexpr uintptr_t camera_base           =  0xC3D1CF0; // dumper 2
+    inline static constexpr uintptr_t game_mode             = 0x120B8138; // pattern-scan (gleich)
+    inline static constexpr uintptr_t weapon_definitions    =  0xD18F3CC; // dumper 2
+    inline static constexpr uintptr_t loot_ptr              =  0xE3C8600; // dumper 2
+    inline static constexpr uintptr_t distribute            =  0xDFEB838; // pattern-scan (gleich)
+    inline static constexpr uintptr_t lobby_data            =  0xE0DA8F0; // TODO: nicht im dump2
+    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // TODO: nicht gescannt
 };
 
-// Build 0x6B0296AE — decrypt RVAs via Dumper ref-scan
+// Build 0x6B0296AE — decrypt RVAs (dumper 2 + extractor)
 struct decrypt_rva {
-    inline static constexpr uintptr_t client_info_enc  =  0xEB1CF70; // refscan delta=-351272
-    inline static constexpr uintptr_t client_info_key  =  0xD92E880; // refscan delta=-3833
-    inline static constexpr uintptr_t client_base_enc  =   0x23CDA8; // TODO: nicht gescannt, alter Wert
-    inline static constexpr uintptr_t client_base_key  =  0xD92E880; // refscan delta=-3882
-    inline static constexpr uintptr_t bone_enc         = 0x12EE2050; // refscan delta=+125896
-    inline static constexpr uintptr_t bone_key         =  0xD92E880; // refscan delta=-4125
-    // Decrypt-Stubs via Auto-Extractor gefunden (Build 0x6B0296AE)
-    // Kandidaten 0-5: obfuskierte decrypt-funktionen mit Ergebnis-Tabelle ab 0x11DC50F8
-    inline static constexpr uintptr_t stub_client_info =  0x94FEA40; // candidate 2 (1-arg, PEB@+0x13)
-    inline static constexpr uintptr_t stub_client_base =  0x94F6940; // candidate 0 (2-arg, PEB@+0x15, 20 cases)
-    inline static constexpr uintptr_t stub_bone_base   =  0x9504530; // candidate 3 (PEB@+0x12, 12 cases)
-    // Alt: 0=0x94F6940, 1=0x94F7730, 2=0x94FEA40, 3=0x9504530, 4=0x9506200, 5=0x9506340
+    inline static constexpr uintptr_t client_info_enc  =  0xDBCCAC0; // dumper 2
+    inline static constexpr uintptr_t client_info_key  =  0xD92E880; // TODO: nicht im dump2, alter Wert
+    inline static constexpr uintptr_t client_base_enc  =   0x23CDA8; // TODO: nicht gescannt
+    inline static constexpr uintptr_t client_base_key  =  0xD92E880; // TODO: alter Wert
+    inline static constexpr uintptr_t bone_enc         = 0x12EE2050; // TODO: nicht im dump2, alter Wert
+    inline static constexpr uintptr_t bone_key         =  0xD92E880; // TODO: alter Wert
+    // Decrypt-Stubs via Auto-Extractor (dumper 2)
+    // candidate 0: RVA 0x94F6940 (PEB@+0x15) = client_base, stores 0x11DC50F8-0x11DC5190
+    // candidate 1: RVA 0x94F7730 (PEB@+0x15) = duplicate/variant
+    // candidate 2: RVA 0x94FEA40 (PEB@+0x13) = client_info, stores 0x11DC5368-0x11DC5400
+    // candidate 3: RVA 0x9504530 (PEB@+0x12) = bone_base, stores 0x11DC5530-0x11DC5598
+    // candidate 4: RVA 0x9506200 (PEB@+0x13) = extra, stores 0x11DC55C0-0x11DC5638
+    // candidate 5: RVA 0x9506340 (PEB@+0x13) = duplicate of candidate 4
+    // candidate 6: RVA 0x8DAF0 (PEB@+0x2DA) = name_array hash/lookup?
+    // candidate 7-10: RVA 0x9FB58A, 0x94D993C, 0xB3FD150-0xB3FE730 = andere routinen
+    inline static constexpr uintptr_t stub_client_info =  0x94FEA40;
+    inline static constexpr uintptr_t stub_client_base =  0x94F6940;
+    inline static constexpr uintptr_t stub_bone_base   =  0x9504530;
 };
 
 struct camera {
-    inline static constexpr uintptr_t base     = 0xE05A8E0; // unveraendert (refscan delta=0)
+    inline static constexpr uintptr_t base     = 0xC3D1CF0; // dumper 2 (war 0xE05A8E0)
     inline static constexpr uintptr_t pos      =     0x20C;
     inline static constexpr uintptr_t pos_enc  =     0x160;
     inline static constexpr uintptr_t pos_key  =     0x16C;
