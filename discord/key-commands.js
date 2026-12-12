@@ -2,27 +2,31 @@
 // Registriert die Commands bei Discord und stellt den Interaction-Handler bereit.
 //
 // Commands:
-//   /key create <label> [produkt] [tage] [geraete]  — neuen Key erstellen
-//   /key list [status]                               — Keys auflisten
-//   /key info <key-hint>                             — Key-Details anzeigen
-//   /key block <key-hint>                            — Key sperren
-//   /key unblock <key-hint>                          — Key entsperren
-//   /key delete <key-hint>                           — Key loeschen
+//   /cod key create <label> [produkt] [tage] [geraete]  — neuen Key erstellen
+//   /cod key list [status]                               — Keys auflisten
+//   /cod key info <key-hint>                             — Key-Details anzeigen
+//   /cod key block <key-hint>                            — Key sperren
+//   /cod key unblock <key-hint>                          — Key entsperren
+//   /cod key delete <key-hint>                           — Key loeschen
 //
 // Aufruf aus dem zintix-service Worker:
-//   import { handleKeyCommand } from './key-commands.js';
+//   import { handleCodCommand } from './key-commands.js';
 //   // im interaction handler:
-//   if (name === 'key') return handleKeyCommand(interaction, env);
+//   if (name === 'cod') return handleCodCommand(interaction, env);
 
 // --- Command Definition (fuer Discord API POST /commands) ---
 
-export const KEY_COMMAND = {
-  name: 'key',
-  description: 'Lizenz-Keys verwalten',
-  description_localizations: { 'en-US': 'Manage license keys', 'en-GB': 'Manage license keys' },
+export const COD_COMMAND = {
+  name: 'cod',
+  description: 'Zintix COD verwalten',
+  description_localizations: { 'en-US': 'Manage Zintix COD', 'en-GB': 'Manage Zintix COD' },
   default_member_permissions: '8', // ADMINISTRATOR
   dm_permission: false,
   options: [
+    {
+      type: 2, name: 'key', description: 'Lizenz-Keys verwalten',
+      description_localizations: { 'en-US': 'Manage license keys' },
+      options: [
     {
       type: 1, name: 'create', description: 'Neuen Key erstellen',
       description_localizations: { 'en-US': 'Create a new key' },
@@ -74,14 +78,24 @@ export const KEY_COMMAND = {
         { type: 3, name: 'hint', description: 'Key-Hint oder Label', required: true }
       ]
     }
+      ] // end key subcommands
+    } // end key group
   ]
 };
 
 // --- Interaction Handler ---
 // env braucht: LICENSE_DB (d1 binding zur zintix-licenses DB), ZINTIX_KEY_SECRET (fuer key-generierung)
 
-export async function handleKeyCommand(interaction, env) {
-  const sub = interaction.data.options[0];
+// top-level handler: /cod → routes to subcommand groups
+export async function handleCodCommand(interaction, env) {
+  const group = interaction.data.options[0]; // 'key'
+  if (group.name === 'key') return handleKeySubcommand(group, env);
+  return ephemeral('Unbekannte Gruppe: ' + group.name);
+}
+
+// /cod key <sub> handler
+async function handleKeySubcommand(group, env) {
+  const sub = group.options[0]; // 'create', 'list', etc.
   const opts = {};
   for (const o of (sub.options || [])) opts[o.name] = o.value;
 
