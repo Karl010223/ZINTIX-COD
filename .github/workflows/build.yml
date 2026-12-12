@@ -1,23 +1,83 @@
-name: Zintix COD Build
+name: Zintix COD Build und Discord
+
+# "Run workflow" startet es von Hand.  Der Webhook liegt als Geheimnis
+# ZINTIX_DISCORD_WEBHOOK im Repo, nicht im Code.  Fehlt es, wird nur der Post uebersprungen.
 on:
   push:
     branches: [main, master]
+    paths: ["ZintixCod/**", "ZintixCod.sln", "Lib/**", "Include/**", ".github/workflows/build.yml"]
   workflow_dispatch:
+    inputs:
+      note:
+        description: "Hinweis fuer die Discord-Nachricht"
+        required: false
+        default: ""
+
+concurrency:
+  group: zintix-cod-build
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.ZINTIX_DISCORD_WEBHOOK }}
     steps:
       - uses: actions/checkout@v4
+
+      # Projektregel: nur lesen.  Schreibzugriffe auf Spielspeicher brechen den Build.
+      - name: Keine Memory-Writes
+        shell: pwsh
+        run: |
+          $hits = Get-ChildItem ZintixCod -Recurse -Include *.cpp,*.h |
+            Select-String -Pattern 'VMMDLL_MemWrite|VMMDLL_Scatter_PrepareWrite|VMMDLL_Scatter_Execute\b.*Write|WriteProcessMemory' |
+            Where-Object { $_.Path -notmatch 'ImGUI' }
+          if ($hits) { $hits | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }; throw "Memory-Write im Code gefunden." }
+
       - uses: microsoft/setup-msbuild@v2
         with: { msbuild-architecture: x64 }
+
       - name: Release x64 bauen
         shell: pwsh
         run: msbuild ZintixCod.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m /nologo
-      - name: Ergebnis pruefen
+
+      - name: Paket zusammenstellen
         shell: pwsh
         run: |
-          if (-not (Test-Path "Build\Release\ZintixCod\ZintixCod.exe")) { throw "ZintixCod.exe fehlt" }
-      - uses: actions/upload-artifact@v4
+          $exe = "Build\Release\ZintixCod\ZintixCod.exe"
+          if (-not (Test-Path $exe)) { throw "ZintixCod.exe fehlt" }
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          Copy-Item $exe package
+          foreach ($d in "vmm.dll","leechcore.dll","FTD3XX.dll") { Copy-Item "Lib\$d" package }
+          Compress-Archive -Path "package\*" -DestinationPath ZintixCod.zip -Force
+          "SIZE_MB=$([math]::Round((Get-Item ZintixCod.zip).Length/1MB,1))" >> $env:GITHUB_ENV
+          "SHA12=$((Get-FileHash $exe -Algorithm SHA256).Hash.Substring(0,12).ToLower())" >> $env:GITHUB_ENV
+
+      - name: In den Discord-Kanal posten
+        if: env.DISCORD_WEBHOOK != ''
+        env:
+          NOTE: ${{ github.event.inputs.note }}
+        shell: pwsh
+        run: |
+          $lines = @(
+            "**ZintixCod** - Cloud-Build",
+            "Datei: ``ZintixCod.zip`` ($env:SIZE_MB MB), EXE-SHA256: ``$env:SHA12...``",
+            "Commit: ``$($env:GITHUB_SHA.Substring(0,8))`` von $env:GITHUB_ACTOR"
+          )
+          if ($env:NOTE) { $lines += "Hinweis: $env:NOTE" }
+          $pj = Join-Path $env:RUNNER_TEMP "payload.json"
+          [IO.File]::WriteAllText($pj, (@{ content = ($lines -join "`n") } | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
+          $code = & curl.exe -s -S -w "%{http_code}" -X POST -H "Expect:" `
+            -F "payload_json=<$pj;type=application/json" -F "file1=@ZintixCod.zip" "$env:DISCORD_WEBHOOK"
+          $status = ($code | Select-Object -Last 1) -replace '[^0-9]', ''
+          if ($status -ne "200" -and $status -ne "204") { throw "Discord antwortete mit HTTP $status" }
+
+      - name: Artefakt anhaengen (optional)
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
         with:
           name: ZintixCod
-          path: Build/Release/ZintixCod/
+          path: ZintixCod.zip
+          retention-days: 7
