@@ -146,16 +146,6 @@ int main(int, char**)
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
 
-        // F1 = Axis Mode wechseln (0=a0fwd+a1right, 1=a0fwd+right_berechnet, 2=a1fwd+a0right)
-        static int g_axis_mode = 0;
-        if (GetAsyncKeyState(VK_F1) & 1) {
-            g_axis_mode = (g_axis_mode + 1) % 3;
-            printf("[AXIS] Mode %d: %s\n", g_axis_mode,
-                g_axis_mode==0 ? "a0=fwd a1=right UP=fwdXright" :
-                g_axis_mode==1 ? "a0=fwd RIGHT=fwdX(001) UP=rightXfwd" :
-                "a1=fwd a0=right UP=fwdXright");
-        }
-
         // Menu toggle
         if (GetAsyncKeyState(zx::key_menu) & 1) {
             g_menu = !g_menu;
@@ -259,13 +249,10 @@ int main(int, char**)
         dl->AddLine(ImVec2(cx - 10, cy), ImVec2(cx + 10, cy), IM_COL32(0, 255, 0, 200), 1.0f);
         dl->AddLine(ImVec2(cx, cy - 10), ImVec2(cx, cy + 10), IM_COL32(0, 255, 0, 200), 1.0f);
 
-        // axis_mode an W2S weitergeben
-        esp::g_axis_mode_ref = g_axis_mode;
-
         // Status
         char st[512];
-        snprintf(st, sizeof(st), "ZINTIX | p=%d | F1=Mode%d | origin=(%.0f,%.0f,%.0f) | fov=(%.2f,%.2f)",
-            g_player_count, g_axis_mode,
+        snprintf(st, sizeof(st), "ZINTIX | p=%d | origin=(%.0f,%.0f,%.0f) | fov=(%.2f,%.2f)",
+            g_player_count,
             g_local_pos.x, g_local_pos.y, g_local_pos.z,
             g_refdef.fov.x, g_refdef.fov.y);
         dl->AddText(ImVec2(11, 11), IM_COL32(0, 0, 0, 200), st);

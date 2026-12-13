@@ -45,38 +45,23 @@ inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
 	return true;
 }
 
-// W2S mit axis_mode: F1 wechselt zwischen 3 Modi.
-// axis[2] ist Muell, UP wird immer berechnet.
-inline int g_axis_mode_ref = 0; // wird von Main.cpp gesetzt
-inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out,
-	int axis_mode = -1)
+// W2S: axis[0]=forward, axis[1]=UP. RIGHT aus forward berechnet.
+// axis[2] ist Muell (konstant).
+inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
 {
-	if (axis_mode < 0) axis_mode = g_axis_mode_ref;
+	const cod::Vec3& forward = ref.axis[0];
 
-	cod::Vec3 forward, right, up;
+	// RIGHT = forward x world_up(0,0,1) — horizontaler Rechts-Vektor
+	float fy = forward.y, fx = forward.x;
+	float rlen = std::sqrt(fy*fy + fx*fx);
+	if (rlen < 0.001f) return false;
+	const cod::Vec3 right = { fy/rlen, -fx/rlen, 0.0f };
 
-	if (axis_mode == 0) {
-		// Mode 0: axis[0]=forward, axis[1]=right
-		forward = ref.axis[0];
-		right   = ref.axis[1];
-	} else if (axis_mode == 1) {
-		// Mode 1: axis[0]=forward, RIGHT berechnet aus forward x (0,0,1)
-		forward = ref.axis[0];
-		float fy = forward.y, fx = forward.x;
-		float rlen = std::sqrt(fy*fy + fx*fx);
-		if (rlen < 0.001f) return false;
-		right = { fy/rlen, -fx/rlen, 0.0f };
-	} else {
-		// Mode 2: axis[1]=forward, axis[0]=right (vertauscht)
-		forward = ref.axis[1];
-		right   = ref.axis[0];
-	}
-
-	// UP = forward x right
-	up = {
-		forward.y * right.z - forward.z * right.y,
-		forward.z * right.x - forward.x * right.z,
-		forward.x * right.y - forward.y * right.x
+	// UP = right x forward (erzeugt korrekten up-Vektor mit Pitch)
+	const cod::Vec3 up = {
+		right.y * forward.z - right.z * forward.y,
+		right.z * forward.x - right.x * forward.z,
+		right.x * forward.y - right.y * forward.x
 	};
 
 	const cod::Vec3 d = {
