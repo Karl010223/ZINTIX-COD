@@ -77,13 +77,13 @@ struct bone {
     inline static uintptr_t offset      =    0xE0;  // Dev: Zeiger in Bildpuffer
     inline static uintptr_t timestamp   =    0xDC;  // Dev: Bildtakt-Zeitstempel (Frische-Gate)
     inline static uintptr_t valid_bits  =    0x48;  // Dev: Bitfeld geschriebener Knochen
-    inline static uintptr_t helmet      =      0x8; // Dev
-    inline static uintptr_t head        =      0x7; // Dev
-    inline static uintptr_t neck        =      0x6; // Dev
-    inline static uintptr_t chest       =      0x5; // Dev
-    inline static uintptr_t mid         =      0x4; // Dev
-    inline static uintptr_t tummy       =      0x3; // Dev
-    inline static uintptr_t pelvis      =      0x2; // Dev
+    static constexpr uintptr_t helmet      =      0x8; // Engine-Konstante, aendert sich nie
+    static constexpr uintptr_t head        =      0x7;
+    static constexpr uintptr_t neck        =      0x6;
+    static constexpr uintptr_t chest       =      0x5;
+    static constexpr uintptr_t mid         =      0x4;
+    static constexpr uintptr_t tummy       =      0x3;
+    static constexpr uintptr_t pelvis      =      0x2;
 };
 
 struct entity {
