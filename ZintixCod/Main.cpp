@@ -60,6 +60,9 @@ struct PlayerSnap {
     float dist;
     int health;
     char name[37];
+    // Bones (vorberechnet im DMA-Thread)
+    cod::Vec3 bones[7]; // 0=pelvis,1=tummy,2=mid,3=chest,4=neck,5=head,6=helmet
+    bool has_bones;
 };
 
 struct FrameSnap {
@@ -129,6 +132,9 @@ static void dma_thread_fn()
             }
         }
 
+        // Bone base (decrypt, cached mit ci/cb)
+        auto bone_base = cod::decrypt_bone_base(dma_read, nullptr, g_base, g_peb);
+
         // Name array
         auto na_base = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::name_array::ptr);
 
@@ -174,6 +180,41 @@ static void dma_thread_fn()
                         if (pl.name[c] < 32 || pl.name[c] > 126) { pl.name[c] = '\0'; break; }
                 }
             }
+
+            // Bones lesen (7 Knochen: pelvis bis helmet)
+            pl.has_bones = false;
+            if (cod::is_heap(bone_base)) {
+                // bone_base ist in clientInfo, zeigt auf DObj-Array
+                // bone_ptr = bone_base + slot * bone::size
+                auto bp = bone_base + (std::uint64_t)i * cod::bone::size;
+                if (cod::is_heap(bp)) {
+                    auto mtx = cod::rd<std::uint64_t>(dma_read, nullptr, bp + cod::bone::offset);
+                    if (cod::is_heap(mtx)) {
+                        static const int bone_ids[] = {
+                            cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
+                            cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet
+                        };
+                        bool any = false;
+                        for (int b = 0; b < 7; ++b) {
+                            auto entry = mtx + (std::uint64_t)bone_ids[b] * 0x20;
+                            float bx = cod::rd<float>(dma_read, nullptr, entry + 0x0C);
+                            float by = cod::rd<float>(dma_read, nullptr, entry + 0x1C);
+                            float bz = cod::rd<float>(dma_read, nullptr, entry + 0x2C);
+                            if (std::fabs(bx) < 200 && std::fabs(by) < 200 && std::fabs(bz) < 200) {
+                                pl.bones[b] = { pos.x + bx, pos.y + by, pos.z + bz };
+                                any = true;
+                            } else {
+                                // fallback: interpoliere aus pos
+                                float frac[] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.7f, 0.9f, 1.0f };
+                                pl.bones[b] = { pos.x, pos.y, pos.z + 70.0f * frac[b] };
+                            }
+                        }
+                        pl.has_bones = any;
+                        if (any) pl.head_pos = pl.bones[5]; // head bone als head_pos
+                    }
+                }
+            }
+
             ++snap.player_count;
         }
 
@@ -202,10 +243,16 @@ static void do_aimbot(const FrameSnap& snap)
     const float cy = (float)esp::g_overlay_h * 0.5f;
     const float fov_px = (float)zx::i_aim_fov / 360.0f * (float)esp::g_overlay_w;
 
-    float bone_z = 70.0f;
-    if (zx::b_bones[1]) bone_z = 63.0f;
-    else if (zx::b_bones[2]) bone_z = 49.0f;
-    else if (zx::b_bones[3]) bone_z = 28.0f;
+    // Bone-Index: 5=head, 4=neck, 3=chest, 0=pelvis
+    int bone_snap_idx = 5; // head default
+    if (zx::b_bones[1]) bone_snap_idx = 4; // neck
+    else if (zx::b_bones[2]) bone_snap_idx = 3; // chest
+    else if (zx::b_bones[3]) bone_snap_idx = 0; // pelvis
+
+    float bone_z_fallback = 70.0f;
+    if (bone_snap_idx == 4) bone_z_fallback = 63.0f;
+    else if (bone_snap_idx == 3) bone_z_fallback = 49.0f;
+    else if (bone_snap_idx == 0) bone_z_fallback = 28.0f;
 
     float best_d2c = 1e9f;
     float best_sx = 0, best_sy = 0;
@@ -214,7 +261,9 @@ static void do_aimbot(const FrameSnap& snap)
         const auto& pl = snap.players[i];
         if (!pl.valid) continue;
 
-        cod::Vec3 target = { pl.pos.x, pl.pos.y, pl.pos.z + bone_z };
+        // Echte Bone-Position wenn verfuegbar, sonst Fallback
+        cod::Vec3 target = pl.has_bones ? pl.bones[bone_snap_idx]
+            : cod::Vec3{ pl.pos.x, pl.pos.y, pl.pos.z + bone_z_fallback };
         esp::Vec2i sp{};
         if (!esp::w2s_cam(snap.refdef, snap.cam_pos, target, sp)) continue;
 
@@ -384,6 +433,22 @@ int main(int, char**)
                 }
                 if (zx::b_esp_snap)
                     dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y), esp::col4(zx::b_esp_snap_col), 1.0f);
+
+                // Skeleton
+                if (zx::b_esp_skel && pl.has_bones) {
+                    ImU32 skel_col = esp::col4(zx::b_esp_skel_col);
+                    // Bone-Verbindungen: pelvis->tummy->mid->chest->neck->head->helmet
+                    static const int links[][2] = {{0,1},{1,2},{2,3},{3,4},{4,5},{5,6}};
+                    for (auto& lk : links) {
+                        esp::Vec2i sa{}, sb{};
+                        if (esp::w2s_cam(snap.refdef, org, pl.bones[lk[0]], sa) &&
+                            esp::w2s_cam(snap.refdef, org, pl.bones[lk[1]], sb)) {
+                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0,0,0,100), zx::f_skel_thick + 1);
+                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), skel_col, zx::f_skel_thick);
+                        }
+                    }
+                }
+
                 ++drawn;
             }
 
