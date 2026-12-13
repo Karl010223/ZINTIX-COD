@@ -28,15 +28,15 @@ struct globals {
 };
 
 struct decrypt_rva {
-    inline static constexpr uintptr_t client_info_enc  = 0x11DC50F8; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t client_info_enc  =  0xDBCCAC0; // Dumper Global-Pattern (PEB-Scanner war falsch: 0x11DC50F8=leer)
     inline static constexpr uintptr_t client_info_key  =         0;
-    inline static constexpr uintptr_t client_base_enc  = 0x11DC5140; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t client_base_enc  =   0x27F398; // Offset von client_info (nicht von base!)
     inline static constexpr uintptr_t client_base_key  =         0;
-    inline static constexpr uintptr_t bone_enc         = 0x11DC50F8; // gleich wie ci, prufen
+    inline static constexpr uintptr_t bone_enc         =         0; // noch nicht gefunden
     inline static constexpr uintptr_t bone_key         =         0;
-    inline static constexpr uintptr_t stub_client_info =  0x94F6940; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t stub_client_info =  0x94F6940; // Dumper PEB-Scanner (bytes OK: 41 57 41 56...)
     inline static constexpr uintptr_t stub_client_base =  0x94F7730; // Dumper PEB-Scanner
-    inline static constexpr uintptr_t stub_bone_base   =  0x94F6940; // gleich wie ci, prufen
+    inline static constexpr uintptr_t stub_bone_base   =         0; // noch nicht gefunden
 };
 
 struct camera {
