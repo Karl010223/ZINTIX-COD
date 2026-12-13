@@ -45,15 +45,35 @@ inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
 	return true;
 }
 
-// W2S: axis[0]=forward, axis[1]=right aus RefDef. UP = forward x right (berechnet).
-// axis[2] ist Muell (konstant, kein Unit-Vektor).
-inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
+// W2S mit axis_mode: F1 wechselt zwischen 3 Modi.
+// axis[2] ist Muell, UP wird immer berechnet.
+inline int g_axis_mode_ref = 0; // wird von Main.cpp gesetzt
+inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out,
+	int axis_mode = -1)
 {
-	const cod::Vec3& forward = ref.axis[0];
-	const cod::Vec3& right   = ref.axis[1];
+	if (axis_mode < 0) axis_mode = g_axis_mode_ref;
+
+	cod::Vec3 forward, right, up;
+
+	if (axis_mode == 0) {
+		// Mode 0: axis[0]=forward, axis[1]=right
+		forward = ref.axis[0];
+		right   = ref.axis[1];
+	} else if (axis_mode == 1) {
+		// Mode 1: axis[0]=forward, RIGHT berechnet aus forward x (0,0,1)
+		forward = ref.axis[0];
+		float fy = forward.y, fx = forward.x;
+		float rlen = std::sqrt(fy*fy + fx*fx);
+		if (rlen < 0.001f) return false;
+		right = { fy/rlen, -fx/rlen, 0.0f };
+	} else {
+		// Mode 2: axis[1]=forward, axis[0]=right (vertauscht)
+		forward = ref.axis[1];
+		right   = ref.axis[0];
+	}
 
 	// UP = forward x right
-	const cod::Vec3 up = {
+	up = {
 		forward.y * right.z - forward.z * right.y,
 		forward.z * right.x - forward.x * right.z,
 		forward.x * right.y - forward.y * right.x
