@@ -314,68 +314,60 @@ inline int g_last_local_index = -1;
 inline int g_last_local_team = 0;
 inline int g_fail_count = 0;
 
-// einmal pro frame: dekryptiert alle basis-pointer
+// State updaten: schreibt in lokale Vars, setzt valid ERST am Ende.
+// WICHTIG: valid bleibt TRUE waehrend das Update laeuft, damit Render weiter zeichnet!
 inline void update_state(EspState& s)
 {
-	s.valid = false;
-	if (!s.fn || !s.base || !s.peb) return;
+	if (!s.fn || !s.base || !s.peb) { s.valid = false; return; }
 
-	s.client_info = cod::decrypt_client_info(s.fn, s.ctx, s.base, s.peb);
-	if (!cod::is_heap(s.client_info)) {
-		// decrypt schlaegt manchmal fehl (timing), behalte letzten state fuer 5 frames
-		if (++g_fail_count < 5 && cod::plausible_pos(g_last_camera)) {
-			s.camera = g_last_camera;
-			s.local_index = g_last_local_index;
-			s.local_team = g_last_local_team;
-			// ci/cb/bone nicht updaten, alte werte behalten
-			s.valid = s.client_base != 0;
-		}
-		return;
-	}
-	g_fail_count = 0;
+	// Alles in lokale Variablen lesen (DMA-Reads hier, dauert lange)
+	const auto ci = cod::decrypt_client_info(s.fn, s.ctx, s.base, s.peb);
+	if (!cod::is_heap(ci)) return; // NICHT valid=false setzen! Alte Daten behalten.
 
-	s.client_base = cod::decrypt_client_base(s.fn, s.ctx, s.base, s.peb, s.client_info);
-	if (!cod::is_heap(s.client_base)) return;
+	const auto cb = cod::decrypt_client_base(s.fn, s.ctx, s.base, s.peb, ci);
+	if (!cod::is_heap(cb)) return;
 
-	s.bone_base = cod::decrypt_bone_base(s.fn, s.ctx, s.base, s.peb);
+	const auto bb = cod::decrypt_bone_base(s.fn, s.ctx, s.base, s.peb);
 
-	const std::uint64_t rd = cod::get_refdef_ptr(s.fn, s.ctx, s.base);
-	if (!cod::is_heap(rd)) return;
-	s.refdef = cod::rd<cod::RefDef>(s.fn, s.ctx, rd);
-	if (s.refdef.width <= 0 || s.refdef.height <= 0) return;
+	const auto rd_ptr = cod::get_refdef_ptr(s.fn, s.ctx, s.base);
+	if (!cod::is_heap(rd_ptr)) return;
+	const auto rd = cod::rd<cod::RefDef>(s.fn, s.ctx, rd_ptr);
+	if (rd.width <= 0 || rd.height <= 0) return;
 
-	// Camera: direkt lesen, Fallback auf letzten guten Wert
+	// Camera
+	cod::Vec3 cam = g_last_camera;
+	float yaw = s.camera_yaw;
 	const auto camPtr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::camera::base);
 	if (cod::is_heap(camPtr)) {
-		const auto cam = cod::read_camera_pos(s.fn, s.ctx, camPtr);
-		if (cod::plausible_pos(cam)) {
-			s.camera = cam;
-			g_last_camera = cam;
-		} else {
-			s.camera = g_last_camera; // fallback
-		}
-		const cod::Vec2 angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
-		s.camera_yaw = angles.y;
-	} else {
-		s.camera = g_last_camera;
+		const auto c = cod::read_camera_pos(s.fn, s.ctx, camPtr);
+		if (cod::plausible_pos(c)) { cam = c; g_last_camera = c; }
+		const auto angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
+		yaw = angles.y;
 	}
-	if (!cod::plausible_pos(s.camera)) return; // immer noch kein guter wert = nicht im match
+	if (!cod::plausible_pos(cam)) return; // nicht im Match
 
-	s.local_index = cod::read_local_index(s.fn, s.ctx, s.client_info);
-	if (s.local_index >= 0) g_last_local_index = s.local_index;
-	else s.local_index = g_last_local_index;
+	// Local index + team
+	int li = cod::read_local_index(s.fn, s.ctx, ci);
+	if (li < 0) li = g_last_local_index;
+	else g_last_local_index = li;
 
-	// lokales team einmal lesen (team ist 1 Byte!)
-	if (s.local_index >= 0 && s.local_index < cod::kMaxSlots) {
-		const std::uint64_t lp = s.client_base
-			+ static_cast<std::uint64_t>(s.local_index) * cod::player::size;
-		s.local_team = cod::rd<std::uint8_t>(s.fn, s.ctx, lp + cod::player::team);
-		if (s.local_team > 0) g_last_local_team = s.local_team;
-	} else {
-		s.local_team = g_last_local_team;
+	int lt = g_last_local_team;
+	if (li >= 0 && li < cod::kMaxSlots) {
+		const auto lp = cb + static_cast<std::uint64_t>(li) * cod::player::size;
+		const int t = cod::rd<std::uint8_t>(s.fn, s.ctx, lp + cod::player::team);
+		if (t > 0) { lt = t; g_last_local_team = t; }
 	}
 
-	s.valid = true;
+	// JETZT alles auf einmal in den State schreiben (atomar aus Sicht des Renders)
+	s.client_info = ci;
+	s.client_base = cb;
+	s.bone_base = bb;
+	s.refdef = rd;
+	s.camera = cam;
+	s.camera_yaw = yaw;
+	s.local_index = li;
+	s.local_team = lt;
+	s.valid = true; // IMMER am Ende, NIE am Anfang false setzen
 }
 
 // Player-Cache updaten: alle Spieler einmal lesen (nur alle ~50ms aufrufen!)
