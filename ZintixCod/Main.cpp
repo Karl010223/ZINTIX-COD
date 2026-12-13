@@ -192,28 +192,14 @@ bool create_overlay(int x, int y, int w, int h)
     return true;
 }
 
-// --- ESP state updaten ---
-void update_esp()
+// --- ESP init ---
+void init_esp()
 {
     g_state.fn = ReadMem;
     g_state.ctx = &g_ctx;
     g_state.base = g_base;
     g_state.peb = g_peb;
     g_state.tracker = &g_tracker;
-    esp::update_state(g_state);
-
-    // Debug: alle 5 Sekunden (kein DMA — nur cached State loggen)
-    static DWORD last_print = 0;
-    DWORD now = GetTickCount();
-    if (now - last_print > 5000) {
-        last_print = now;
-        printf("[ESP] valid=%d cam=(%.0f,%.0f,%.0f) local=%d team=%d players=%d fov=(%.2f,%.2f)\n",
-            g_state.valid,
-            g_state.camera.x, g_state.camera.y, g_state.camera.z,
-            g_state.local_index, g_state.local_team,
-            esp::g_player_count,
-            g_state.refdef.fov.x, g_state.refdef.fov.y);
-    }
 }
 
 // --- Aimbot ausfuehren ---
@@ -345,16 +331,31 @@ int main(int, char**)
     // Config sync
     cfgsync::start();
 
-    // === ESP/DMA-READ THREAD: laeuft getrennt vom Render ===
+    // === ESP/DMA-READ THREAD ===
+    // Zwei Geschwindigkeiten:
+    //   - Camera: jeden Zyklus (~5 DMA reads, schnell)
+    //   - Decrypt: nur alle 2s (~20 reads, langsam)
+    //   - Spieler: jeden Zyklus (~1000 reads, langsam aber noetig)
+    // Sleep(10) = max 100Hz fuer Camera-Updates
     std::thread esp_thread([] {
         printf("[ESP-THREAD] Gestartet\n");
         while (g_running) {
             if (zx::i_dma_state == 2 && g_base && g_peb) {
-                update_esp();
-                esp::update_players(g_state);
+                init_esp();
+                esp::update_decrypt(g_state);  // langsam, nur alle 2s
+                esp::update_camera(g_state);   // schnell, jeden Zyklus
+                esp::update_players(g_state);  // spieler-cache updaten
                 run_aimbot();
+
+                // Debug
+                static DWORD lp = 0; DWORD n = GetTickCount();
+                if (n - lp > 5000) { lp = n;
+                    printf("[ESP] valid=%d cam=(%.0f,%.0f,%.0f) local=%d team=%d players=%d\n",
+                        g_state.valid, g_state.camera.x, g_state.camera.y, g_state.camera.z,
+                        g_state.local_index, g_state.local_team, esp::g_player_count);
+                }
             }
-            Sleep(30); // ~33Hz update rate — genuegt fuer ESP, blockiert Render nicht
+            Sleep(10);
         }
         printf("[ESP-THREAD] Beendet\n");
     });

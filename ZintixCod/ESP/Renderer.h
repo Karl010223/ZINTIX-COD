@@ -314,60 +314,52 @@ inline int g_last_local_index = -1;
 inline int g_last_local_team = 0;
 inline int g_fail_count = 0;
 
-// State updaten: schreibt in lokale Vars, setzt valid ERST am Ende.
-// WICHTIG: valid bleibt TRUE waehrend das Update laeuft, damit Render weiter zeichnet!
-inline void update_state(EspState& s)
+// SCHNELL: nur Camera + RefDef (~5 DMA reads, <5ms)
+inline void update_camera(EspState& s)
 {
-	if (!s.fn || !s.base || !s.peb) { s.valid = false; return; }
-
-	// Alles in lokale Variablen lesen (DMA-Reads hier, dauert lange)
-	const auto ci = cod::decrypt_client_info(s.fn, s.ctx, s.base, s.peb);
-	if (!cod::is_heap(ci)) return; // NICHT valid=false setzen! Alte Daten behalten.
-
-	const auto cb = cod::decrypt_client_base(s.fn, s.ctx, s.base, s.peb, ci);
-	if (!cod::is_heap(cb)) return;
-
-	const auto bb = cod::decrypt_bone_base(s.fn, s.ctx, s.base, s.peb);
-
+	if (!s.fn || !s.base) return;
 	const auto rd_ptr = cod::get_refdef_ptr(s.fn, s.ctx, s.base);
-	if (!cod::is_heap(rd_ptr)) return;
-	const auto rd = cod::rd<cod::RefDef>(s.fn, s.ctx, rd_ptr);
-	if (rd.width <= 0 || rd.height <= 0) return;
-
-	// Camera
-	cod::Vec3 cam = g_last_camera;
-	float yaw = s.camera_yaw;
+	if (cod::is_heap(rd_ptr)) {
+		const auto rd = cod::rd<cod::RefDef>(s.fn, s.ctx, rd_ptr);
+		if (rd.width > 0 && rd.height > 0) s.refdef = rd;
+	}
 	const auto camPtr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::camera::base);
 	if (cod::is_heap(camPtr)) {
 		const auto c = cod::read_camera_pos(s.fn, s.ctx, camPtr);
-		if (cod::plausible_pos(c)) { cam = c; g_last_camera = c; }
-		const auto angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
-		yaw = angles.y;
+		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; }
+		s.camera_yaw = cod::read_camera_angles(s.fn, s.ctx, camPtr).y;
 	}
-	if (!cod::plausible_pos(cam)) return; // nicht im Match
+}
 
-	// Local index + team
-	int li = cod::read_local_index(s.fn, s.ctx, ci);
-	if (li < 0) li = g_last_local_index;
-	else g_last_local_index = li;
+// LANGSAM: Decrypt + Local (~20 reads, nur alle 2s noetig)
+inline DWORD g_last_decrypt = 0;
+inline void update_decrypt(EspState& s)
+{
+	if (!s.fn || !s.base || !s.peb) { s.valid = false; return; }
+	const DWORD now = GetTickCount();
+	if ((now - g_last_decrypt < 2000) && s.valid) return;
 
-	int lt = g_last_local_team;
-	if (li >= 0 && li < cod::kMaxSlots) {
-		const auto lp = cb + static_cast<std::uint64_t>(li) * cod::player::size;
-		const int t = cod::rd<std::uint8_t>(s.fn, s.ctx, lp + cod::player::team);
-		if (t > 0) { lt = t; g_last_local_team = t; }
-	}
+	const auto ci = cod::decrypt_client_info(s.fn, s.ctx, s.base, s.peb);
+	if (!cod::is_heap(ci)) return;
+	const auto cb = cod::decrypt_client_base(s.fn, s.ctx, s.base, s.peb, ci);
+	if (!cod::is_heap(cb)) return;
 
-	// JETZT alles auf einmal in den State schreiben (atomar aus Sicht des Renders)
 	s.client_info = ci;
 	s.client_base = cb;
-	s.bone_base = bb;
-	s.refdef = rd;
-	s.camera = cam;
-	s.camera_yaw = yaw;
+	s.bone_base = cod::decrypt_bone_base(s.fn, s.ctx, s.base, s.peb);
+	g_last_decrypt = now;
+
+	int li = cod::read_local_index(s.fn, s.ctx, ci);
+	if (li >= 0) g_last_local_index = li; else li = g_last_local_index;
+	int lt = g_last_local_team;
+	if (li >= 0 && li < cod::kMaxSlots) {
+		const int t = cod::rd<std::uint8_t>(s.fn, s.ctx,
+			cb + static_cast<std::uint64_t>(li) * cod::player::size + cod::player::team);
+		if (t > 0) { lt = t; g_last_local_team = t; }
+	}
 	s.local_index = li;
 	s.local_team = lt;
-	s.valid = true; // IMMER am Ende, NIE am Anfang false setzen
+	if (cod::plausible_pos(s.camera)) s.valid = true;
 }
 
 // Player-Cache updaten: alle Spieler einmal lesen (nur alle ~50ms aufrufen!)
