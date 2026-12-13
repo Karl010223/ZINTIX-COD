@@ -23,6 +23,7 @@
 #include "SDK/CodSDK.h"
 #include "SDK/Entities.h"
 #include "ESP/EspMath.h"
+#include "ESP/OffsetSync.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -209,6 +210,13 @@ int main(int, char**)
     g_peb = pi.win.vaPEB;
     printf("[DMA] OK: pid=%lu base=0x%llX peb=0x%llX\n", g_pid, (unsigned long long)g_base, (unsigned long long)g_peb);
     zx::i_dma_state = 2;
+
+    // Offset-Autoupdate: PE-Stamp lesen, Profil vom Worker holen, Offsets anwenden
+    if (offsetsync::fetch_and_apply(dma_read, nullptr, g_base)) {
+        printf("[OFFSET] %s\n", offsetsync::g_status);
+    } else {
+        printf("[OFFSET] %s — verwende kompilierte Offsets\n", offsetsync::g_status);
+    }
 
     // Overlay
     WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc;

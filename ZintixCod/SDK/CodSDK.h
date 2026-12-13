@@ -14,143 +14,143 @@ namespace cod {
 
 // Build 0x6B0296AE — globals (Vyper, Fremdabzug 03.12.2026)
 struct globals {
-    inline static constexpr uintptr_t timestamp             = 0x6B0296AE;
-    inline static constexpr uintptr_t ref_def               =  0xE7C8828; // Vyper
-    inline static constexpr uintptr_t name_array            =  0xE87E168; // Vyper
-    inline static constexpr uintptr_t camera_base           =  0xE30ADE0; // Vyper
-    inline static constexpr uintptr_t game_mode             =  0xD72B630; // Vyper
-    inline static constexpr uintptr_t weapon_definitions    =  0xD18F3CC; // Dumper
-    inline static constexpr uintptr_t loot_ptr              =  0xF731B48; // Vyper
-    inline static constexpr uintptr_t distribute            =  0xDFEB838; // Dumper
-    inline static constexpr uintptr_t lobby_data            =  0xE0DA8F0; // alter Wert, unverifiziert
-    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // alter Wert, unverifiziert
+    inline static uintptr_t timestamp             = 0x6B0296AE;
+    inline static uintptr_t ref_def               =  0xE7C8828; // Vyper
+    inline static uintptr_t name_array            =  0xE87E168; // Vyper
+    inline static uintptr_t camera_base           =  0xE30ADE0; // Vyper
+    inline static uintptr_t game_mode             =  0xD72B630; // Vyper
+    inline static uintptr_t weapon_definitions    =  0xD18F3CC; // Dumper
+    inline static uintptr_t loot_ptr              =  0xF731B48; // Vyper
+    inline static uintptr_t distribute            =  0xDFEB838; // Dumper
+    inline static uintptr_t lobby_data            =  0xE0DA8F0; // alter Wert, unverifiziert
+    inline static uintptr_t ms_compassSystemArray =  0xE43AAC0; // alter Wert, unverifiziert
 };
 
 // Build 0x6B0296AE — decrypt RVAs (Vyper offsets)
 struct decrypt_rva {
-    inline static constexpr uintptr_t client_info_enc  =  0xE75C8B0; // Vyper: Read<>(base + 0xE75C8B0)
-    inline static constexpr uintptr_t client_info_key  =  0xD35966C; // Vyper: xor rcx, [base + 0xD35966C]
-    inline static constexpr uintptr_t client_base_enc  =   0x27F398; // Vyper: Read<>(client_info + 0x27F398)
-    inline static constexpr uintptr_t client_base_key  =  0xD359688; // Vyper: xor r15, [base + 0xD359688]
-    inline static constexpr uintptr_t bone_enc         = 0x12DC6EE8; // Vyper: Read<>(base + 0x12DC6EE8)
-    inline static constexpr uintptr_t bone_key         =  0xD35978C; // Vyper: mov r9, [base + 0xD35978C]
+    inline static uintptr_t client_info_enc  =  0xE75C8B0; // Vyper: Read<>(base + 0xE75C8B0)
+    inline static uintptr_t client_info_key  =  0xD35966C; // Vyper: xor rcx, [base + 0xD35966C]
+    inline static uintptr_t client_base_enc  =   0x27F398; // Vyper: Read<>(client_info + 0x27F398)
+    inline static uintptr_t client_base_key  =  0xD359688; // Vyper: xor r15, [base + 0xD359688]
+    inline static uintptr_t bone_enc         = 0x12DC6EE8; // Vyper: Read<>(base + 0x12DC6EE8)
+    inline static uintptr_t bone_key         =  0xD35978C; // Vyper: mov r9, [base + 0xD35978C]
     // Build 0x6B0298F1 Decrypt-Stubs (aus PE-Dump, PEB-access pattern scan)
     // 0x96C8EC0: PEB@+0x13, 1-arg dispatcher (client_info)
     // 0x96CDD00: PEB@+0x15, 2-arg dispatcher (client_base)
     // 0x96C8D50: PEB@+0x183, variant
     // 0x96CDB70: PEB@+0x1A5, variant
     // bone_base stub: nicht per PEB-pattern gefunden
-    inline static constexpr uintptr_t stub_client_info =  0x96C8EC0;
-    inline static constexpr uintptr_t stub_client_base =  0x96CDD00;
-    inline static constexpr uintptr_t stub_bone_base   =  0x96CDB70; // variant, muss getestet werden
+    inline static uintptr_t stub_client_info =  0x96C8EC0;
+    inline static uintptr_t stub_client_base =  0x96CDD00;
+    inline static uintptr_t stub_bone_base   =  0x96CDB70; // variant, muss getestet werden
 };
 
 struct camera {
-    inline static constexpr uintptr_t base     = 0xE30ADE0; // Vyper
-    inline static constexpr uintptr_t pos      =     0x20C; // Dev: direkt, NICHT verschluesselt
-    inline static constexpr uintptr_t angles   =     0x218; // Dev: vec2 viewAngles direkt hinter pos (0x20C + 0xC)
+    inline static uintptr_t base     = 0xE30ADE0; // Vyper
+    inline static uintptr_t pos      =     0x20C; // Dev: direkt, NICHT verschluesselt
+    inline static uintptr_t angles   =     0x218; // Dev: vec2 viewAngles direkt hinter pos (0x20C + 0xC)
 };
 
 struct local {
-    inline static constexpr uintptr_t index               =  0x138EA0; // Dev: clientInfo+X -> ZEIGER
-    inline static constexpr uintptr_t index_pos           =    0x470;  // Dev: *zeiger + 0x470 -> int localIndex
-    inline static constexpr uintptr_t visible_client_bits =  0xA8114;  // Vyper
-    inline static constexpr uintptr_t recoil              =  0x1AC630; // alter Wert, unverifiziert
-    inline static constexpr uintptr_t scoreboard          =  0x11A8A0; // Vyper
-    inline static constexpr uintptr_t scoreboard_size     =     0x80;  // Vyper
+    inline static uintptr_t index               =  0x138EA0; // Dev: clientInfo+X -> ZEIGER
+    inline static uintptr_t index_pos           =    0x470;  // Dev: *zeiger + 0x470 -> int localIndex
+    inline static uintptr_t visible_client_bits =  0xA8114;  // Vyper
+    inline static uintptr_t recoil              =  0x1AC630; // alter Wert, unverifiziert
+    inline static uintptr_t scoreboard          =  0x11A8A0; // Vyper
+    inline static uintptr_t scoreboard_size     =     0x80;  // Vyper
 };
 
 struct player {
-    inline static constexpr uintptr_t size         = 0x3080;  // Dev: Schrittweite im Array
-    inline static constexpr uintptr_t valid        = 0x10B5;  // Dev: 1 Byte
-    inline static constexpr uintptr_t pos          =  0x8B0;  // Dev: 8-Byte ZEIGER auf vec3
-    inline static constexpr uintptr_t pos_data     =   0xF8;  // Dev: vec3 liegt bei *pos + 0xF8
-    inline static constexpr uintptr_t team         =  0x88C;  // Dev: 1 Byte
-    inline static constexpr uintptr_t stance       =      0;  // Dev: nicht verfuegbar fuer diesen Build
-    inline static constexpr uintptr_t weapon_index =      0;  // Dev: nicht verfuegbar, Struct umgebaut
-    inline static constexpr uintptr_t name_index   = 0x3038;  // Dev: Index in name_array (im Spieler)
+    inline static uintptr_t size         = 0x3080;  // Dev: Schrittweite im Array
+    inline static uintptr_t valid        = 0x10B5;  // Dev: 1 Byte
+    inline static uintptr_t pos          =  0x8B0;  // Dev: 8-Byte ZEIGER auf vec3
+    inline static uintptr_t pos_data     =   0xF8;  // Dev: vec3 liegt bei *pos + 0xF8
+    inline static uintptr_t team         =  0x88C;  // Dev: 1 Byte
+    inline static uintptr_t stance       =      0;  // Dev: nicht verfuegbar fuer diesen Build
+    inline static uintptr_t weapon_index =      0;  // Dev: nicht verfuegbar, Struct umgebaut
+    inline static uintptr_t name_index   = 0x3038;  // Dev: Index in name_array (im Spieler)
 };
 
 struct bone {
-    inline static constexpr uintptr_t base_pos   = 0x16E78;  // Dev: in clientInfo -> vec3 Grundposition
-    inline static constexpr uintptr_t size        =   0x1D8;  // Dev: Schrittweite je DObj-Eintrag
-    inline static constexpr uintptr_t offset      =    0xE0;  // Dev: Zeiger in Bildpuffer
-    inline static constexpr uintptr_t timestamp   =    0xDC;  // Dev: Bildtakt-Zeitstempel (Frische-Gate)
-    inline static constexpr uintptr_t valid_bits  =    0x48;  // Dev: Bitfeld geschriebener Knochen
-    inline static constexpr uintptr_t helmet      =      0x8; // Dev
-    inline static constexpr uintptr_t head        =      0x7; // Dev
-    inline static constexpr uintptr_t neck        =      0x6; // Dev
-    inline static constexpr uintptr_t chest       =      0x5; // Dev
-    inline static constexpr uintptr_t mid         =      0x4; // Dev
-    inline static constexpr uintptr_t tummy       =      0x3; // Dev
-    inline static constexpr uintptr_t pelvis      =      0x2; // Dev
+    inline static uintptr_t base_pos   = 0x16E78;  // Dev: in clientInfo -> vec3 Grundposition
+    inline static uintptr_t size        =   0x1D8;  // Dev: Schrittweite je DObj-Eintrag
+    inline static uintptr_t offset      =    0xE0;  // Dev: Zeiger in Bildpuffer
+    inline static uintptr_t timestamp   =    0xDC;  // Dev: Bildtakt-Zeitstempel (Frische-Gate)
+    inline static uintptr_t valid_bits  =    0x48;  // Dev: Bitfeld geschriebener Knochen
+    inline static uintptr_t helmet      =      0x8; // Dev
+    inline static uintptr_t head        =      0x7; // Dev
+    inline static uintptr_t neck        =      0x6; // Dev
+    inline static uintptr_t chest       =      0x5; // Dev
+    inline static uintptr_t mid         =      0x4; // Dev
+    inline static uintptr_t tummy       =      0x3; // Dev
+    inline static uintptr_t pelvis      =      0x2; // Dev
 };
 
 struct entity {
-    inline static constexpr uintptr_t predictedPlayerEntity = 0x1C2858;
-    inline static constexpr uintptr_t size                  =   0x720;
-    inline static constexpr uintptr_t nextState_number      =   0x1D8;
-    inline static constexpr uintptr_t nextState_eType       =   0x1E0;
-    inline static constexpr uintptr_t local_pos             =   0x1FC;
-    inline static constexpr uintptr_t local_valid           =   0x1F0;
-    inline static constexpr uintptr_t local_size            =   0x648;
+    inline static uintptr_t predictedPlayerEntity = 0x1C2858;
+    inline static uintptr_t size                  =   0x720;
+    inline static uintptr_t nextState_number      =   0x1D8;
+    inline static uintptr_t nextState_eType       =   0x1E0;
+    inline static uintptr_t local_pos             =   0x1FC;
+    inline static uintptr_t local_valid           =   0x1F0;
+    inline static uintptr_t local_size            =   0x648;
 };
 
 struct name_array {
-    inline static constexpr uintptr_t ptr          = 0xE87E168; // Vyper (nicht bestaetigt, im Match testen)
-    inline static constexpr uintptr_t pos          =    0x3038; // Dev: Index im Spieler-Struct
-    inline static constexpr uintptr_t size         =      0xD0; // Dev: entry_size
-    inline static constexpr uintptr_t entry_name   =      0x10; // Dev: char[36] Klartext
-    inline static constexpr uintptr_t entry_index  =      0x0C; // Dev: int
-    inline static constexpr uintptr_t entry_health =      0x90; // Dev: int32, Band 0-250
-    inline static constexpr uintptr_t entry_alive  =      0x78; // Dev: int (prestige in alten Dumps)
+    inline static uintptr_t ptr          = 0xE87E168; // Vyper (nicht bestaetigt, im Match testen)
+    inline static uintptr_t pos          =    0x3038; // Dev: Index im Spieler-Struct
+    inline static uintptr_t size         =      0xD0; // Dev: entry_size
+    inline static uintptr_t entry_name   =      0x10; // Dev: char[36] Klartext
+    inline static uintptr_t entry_index  =      0x0C; // Dev: int
+    inline static uintptr_t entry_health =      0x90; // Dev: int32, Band 0-250
+    inline static uintptr_t entry_alive  =      0x78; // Dev: int (prestige in alten Dumps)
 };
 
 struct loot {
-    inline static constexpr uintptr_t ptr          = 0xF731B48; // Vyper
-    inline static constexpr uintptr_t size         =     0x890; // Vyper
-    inline static constexpr uintptr_t pos          =     0x178; // Vyper
-    inline static constexpr uintptr_t valid1       =     0x878; // Vyper (loot_valid1)
-    inline static constexpr uintptr_t valid2       =     0x888; // Vyper (loot_valid2)
-    inline static constexpr uintptr_t valid_supply =     0x849;
+    inline static uintptr_t ptr          = 0xF731B48; // Vyper
+    inline static uintptr_t size         =     0x890; // Vyper
+    inline static uintptr_t pos          =     0x178; // Vyper
+    inline static uintptr_t valid1       =     0x878; // Vyper (loot_valid1)
+    inline static uintptr_t valid2       =     0x888; // Vyper (loot_valid2)
+    inline static uintptr_t valid_supply =     0x849;
 };
 
 struct lobby {
-    inline static constexpr uintptr_t data                    = 0xE0DA8F0; // refscan
-    inline static constexpr uintptr_t Party_GetMemberPlatform = 0x30D3460;
-    inline static constexpr uintptr_t members                 =    0x20E8;
-    inline static constexpr uintptr_t member_size             =     0x160;
-    inline static constexpr uintptr_t platform_offset         =     0x15C;
-    inline static constexpr uintptr_t getName                 = 0x30D33C0;
+    inline static uintptr_t data                    = 0xE0DA8F0; // refscan
+    inline static uintptr_t Party_GetMemberPlatform = 0x30D3460;
+    inline static uintptr_t members                 =    0x20E8;
+    inline static uintptr_t member_size             =     0x160;
+    inline static uintptr_t platform_offset         =     0x15C;
+    inline static uintptr_t getName                 = 0x30D33C0;
 };
 
 struct compass {
-    inline static constexpr uintptr_t ms_compassSystemArray = 0xE43AAC0;
-    inline static constexpr uintptr_t CG_CompassFullToWorld = 0x49A7F00;
-    inline static constexpr uintptr_t mapWorldSize          =   0x1088FC;
-    inline static constexpr uintptr_t mapUpperLeft          =   0x1D1204;
-    inline static constexpr uintptr_t north                 =     0x1C2AC8;
-    inline static constexpr uintptr_t GetMapSizeData        = 0x8B3B0A1;
-    inline static constexpr uintptr_t currentZoomLevel      =    0xADE0;
-    inline static constexpr uintptr_t tacmapMapCenter       =     0x1C70;
-    inline static constexpr uintptr_t Minimap_Render        = 0x8E593DA;
-    inline static constexpr uintptr_t GetCommonParams       = 0x8D44E70;
+    inline static uintptr_t ms_compassSystemArray = 0xE43AAC0;
+    inline static uintptr_t CG_CompassFullToWorld = 0x49A7F00;
+    inline static uintptr_t mapWorldSize          =   0x1088FC;
+    inline static uintptr_t mapUpperLeft          =   0x1D1204;
+    inline static uintptr_t north                 =     0x1C2AC8;
+    inline static uintptr_t GetMapSizeData        = 0x8B3B0A1;
+    inline static uintptr_t currentZoomLevel      =    0xADE0;
+    inline static uintptr_t tacmapMapCenter       =     0x1C70;
+    inline static uintptr_t Minimap_Render        = 0x8E593DA;
+    inline static uintptr_t GetCommonParams       = 0x8D44E70;
 };
 
 struct code {
-    inline static constexpr uintptr_t GetBonePosition               = 0x3560840;
-    inline static constexpr uintptr_t GetBoneIndex                  = 0x3BDA826;
-    inline static constexpr uintptr_t CG_Entity_GetPlayerViewOrigin = 0x4BA8530;
-    inline static constexpr uintptr_t SightTrace                    = 0x4068D10;
-    inline static constexpr uintptr_t ThirdPerson                   = 0x42777B0;
-    inline static constexpr uintptr_t CL_IsPlayerTalking            = 0x6FC2D50;
-    inline static constexpr uintptr_t BG_GetWeaponClass             = 0x437D2A0;
-    inline static constexpr uintptr_t UI_SafeTranslateString        = 0xA4FCE80;
-    inline static constexpr uintptr_t CG_GetEntityPose_Math         = 0x7E1C730;
-    inline static constexpr uintptr_t g_SnapshotQueue               = 0xF42D330;
-    inline static constexpr uintptr_t ClientActive                  = 0x306070C;
-    inline static constexpr uintptr_t PlayerValid                   = 0x3077E24;
-    inline static constexpr uintptr_t Scoreboard                    = 0x915D9D5;
+    inline static uintptr_t GetBonePosition               = 0x3560840;
+    inline static uintptr_t GetBoneIndex                  = 0x3BDA826;
+    inline static uintptr_t CG_Entity_GetPlayerViewOrigin = 0x4BA8530;
+    inline static uintptr_t SightTrace                    = 0x4068D10;
+    inline static uintptr_t ThirdPerson                   = 0x42777B0;
+    inline static uintptr_t CL_IsPlayerTalking            = 0x6FC2D50;
+    inline static uintptr_t BG_GetWeaponClass             = 0x437D2A0;
+    inline static uintptr_t UI_SafeTranslateString        = 0xA4FCE80;
+    inline static uintptr_t CG_GetEntityPose_Math         = 0x7E1C730;
+    inline static uintptr_t g_SnapshotQueue               = 0xF42D330;
+    inline static uintptr_t ClientActive                  = 0x306070C;
+    inline static uintptr_t PlayerValid                   = 0x3077E24;
+    inline static uintptr_t Scoreboard                    = 0x915D9D5;
 };
 
 struct Vec2 { float x, y; };
