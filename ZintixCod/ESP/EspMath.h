@@ -45,19 +45,20 @@ inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
 	return true;
 }
 
-// W2S: axis[0]=forward, axis[1]=UP. RIGHT aus forward berechnet.
-// axis[2] ist Muell (konstant).
+// W2S: axis[0]=forward, RIGHT+UP berechnet. Overlay-Aufloesung statt Spiel-Aufloesung.
+inline int g_overlay_w = 1920, g_overlay_h = 1080; // von Main.cpp gesetzt
+
 inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
 {
 	const cod::Vec3& forward = ref.axis[0];
 
-	// RIGHT = forward x world_up(0,0,1) — horizontaler Rechts-Vektor
+	// RIGHT = forward x (0,0,1)
 	float fy = forward.y, fx = forward.x;
 	float rlen = std::sqrt(fy*fy + fx*fx);
 	if (rlen < 0.001f) return false;
 	const cod::Vec3 right = { fy/rlen, -fx/rlen, 0.0f };
 
-	// UP = right x forward (erzeugt korrekten up-Vektor mit Pitch)
+	// UP = right x forward
 	const cod::Vec3 up = {
 		right.y * forward.z - right.z * forward.y,
 		right.z * forward.x - right.x * forward.z,
@@ -76,13 +77,14 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 	const float dot_right = d.x * right.x + d.y * right.y + d.z * right.z;
 	const float dot_up    = d.x * up.x    + d.y * up.y    + d.z * up.z;
 
-	const float cx = static_cast<float>(ref.width)  * 0.5f;
-	const float cy = static_cast<float>(ref.height) * 0.5f;
+	// OVERLAY-Aufloesung benutzen, nicht Spiel-Aufloesung (DMA: anderer PC)
+	const float cx = static_cast<float>(g_overlay_w) * 0.5f;
+	const float cy = static_cast<float>(g_overlay_h) * 0.5f;
 
 	out.x = cx + dot_right * (cx / (ref.fov.x * dot_fwd));
 	out.y = cy - dot_up    * (cy / (ref.fov.y * dot_fwd));
 
-	if (out.x < -500 || out.x > ref.width + 500 || out.y < -500 || out.y > ref.height + 500)
+	if (out.x < -500 || out.x > g_overlay_w + 500 || out.y < -500 || out.y > g_overlay_h + 500)
 		return false;
 
 	return true;

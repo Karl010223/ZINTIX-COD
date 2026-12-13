@@ -135,7 +135,9 @@ int main(int, char**)
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_dev, g_ctx);
     zx::ApplyStyle();
-    printf("[READY] INSERT = Menu\n");
+    esp::g_overlay_w = g_screen_w;
+    esp::g_overlay_h = g_screen_h;
+    printf("[READY] INSERT = Menu | Overlay=%dx%d\n", g_screen_w, g_screen_h);
 
     // === MAIN LOOP — alles in einem Thread ===
     DWORD last_decrypt = 0;
@@ -286,12 +288,9 @@ int main(int, char**)
                 static DWORD last_log = 0;
                 if (drawn == 0 && now - last_log > 2000) {
                     last_log = now;
-                    printf("[W2S] origin=(%.0f,%.0f,%.0f) player=(%.0f,%.0f,%.0f) scr=(%.0f,%.0f) dist=%.0fm\n",
-                        origin.x, origin.y, origin.z, pl.pos.x, pl.pos.y, pl.pos.z, sf.x, sf.y, pl.dist);
-                    printf("      a0=(%.3f,%.3f,%.3f) a1=(%.3f,%.3f,%.3f) a2=(%.3f,%.3f,%.3f)\n",
-                        g_refdef.axis[0].x, g_refdef.axis[0].y, g_refdef.axis[0].z,
-                        g_refdef.axis[1].x, g_refdef.axis[1].y, g_refdef.axis[1].z,
-                        g_refdef.axis[2].x, g_refdef.axis[2].y, g_refdef.axis[2].z);
+                    printf("[W2S] origin=(%.0f,%.0f,%.0f) player=(%.0f,%.0f,%.0f) scr=(%.0f,%.0f) dist=%.0fm refRes=%dx%d\n",
+                        origin.x, origin.y, origin.z, pl.pos.x, pl.pos.y, pl.pos.z, sf.x, sf.y, pl.dist,
+                        g_refdef.width, g_refdef.height);
                 }
 
                 // Punkt IMMER
