@@ -67,10 +67,10 @@ struct local {
 
 struct player {
     inline static constexpr uintptr_t size         = 0x2EE0;  // Dumper (7109 refs)
-    inline static constexpr uintptr_t valid        = 0x10B5;  // unverifiziert
-    inline static constexpr uintptr_t pos          = 0x1104;  // Scanner: echte Koordinaten (-133.1, 308.6)
+    inline static constexpr uintptr_t valid        = 0x2784;  // Delta: 7/73 ==1
+    inline static constexpr uintptr_t pos          = 0x0BA8;  // Delta: 5/73 bewegt sich
     inline static constexpr uintptr_t pos_data     =   0xF8;
-    inline static constexpr uintptr_t team         = 0x1344;  // Scanner: 45/129 slots
+    inline static constexpr uintptr_t team         = 0x19D4;  // Delta: 11/73 stabil 1-200
     inline static constexpr uintptr_t stance       = 0x7C1;
     inline static constexpr uintptr_t weapon_index = 0x1D34;
     inline static constexpr uintptr_t weapon_obj   =  0x200;
