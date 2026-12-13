@@ -14,19 +14,29 @@ namespace dumper {
 using ReadFn = bool(*)(void* ctx, uint64_t addr, void* dst, size_t size);
 
 // PE-Header Parsing ueber DMA
+struct SectionInfo {
+    uint64_t start;  // VA
+    uint32_t size;
+    char name[9];
+};
+
 struct PeInfo {
     uint64_t base;
     uint32_t timestamp;
     uint32_t image_size;
-    uint64_t text_start;    // VA der .text section
+    uint64_t text_start;    // VA der .text section (oder erste executable)
     uint32_t text_size;
     uint64_t rdata_start;
     uint32_t rdata_size;
+    // Alle executable sections (fuer vollstaendigen scan)
+    SectionInfo exec_sections[16];
+    int exec_count;
 };
 
 inline bool parse_pe(ReadFn fn, void* ctx, uint64_t base, PeInfo& out) {
     out = {};
     out.base = base;
+    out.exec_count = 0;
     // DOS header: e_lfanew at +0x3C
     uint32_t e_lfanew = 0;
     if (!fn(ctx, base + 0x3C, &e_lfanew, 4) || e_lfanew > 0x1000) return false;
@@ -52,10 +62,11 @@ inline bool parse_pe(ReadFn fn, void* ctx, uint64_t base, PeInfo& out) {
     for (int i = 0; i < num_sections && i < 64; i++) {
         char name[9] = {};
         fn(ctx, sec, name, 8);
-        uint32_t vsize = 0, vaddr = 0, raw_size = 0;
+        uint32_t vsize = 0, vaddr = 0, raw_size = 0, characteristics = 0;
         fn(ctx, sec + 8, &vsize, 4);
         fn(ctx, sec + 12, &vaddr, 4);
         fn(ctx, sec + 16, &raw_size, 4);
+        fn(ctx, sec + 36, &characteristics, 4);
 
         if (memcmp(name, ".text", 5) == 0) {
             out.text_start = base + vaddr;
@@ -64,9 +75,25 @@ inline bool parse_pe(ReadFn fn, void* ctx, uint64_t base, PeInfo& out) {
             out.rdata_start = base + vaddr;
             out.rdata_size = vsize;
         }
+        // Alle executable sections sammeln (IMAGE_SCN_MEM_EXECUTE = 0x20000000)
+        if ((characteristics & 0x20000000) && vsize > 0 && out.exec_count < 16) {
+            auto& es = out.exec_sections[out.exec_count++];
+            es.start = base + vaddr;
+            es.size = vsize;
+            memcpy(es.name, name, 8);
+            es.name[8] = '\0';
+        }
         sec += 40; // IMAGE_SECTION_HEADER size
     }
-    return out.text_size > 0;
+    // Fallback: wenn .text nicht gefunden, nimm die groesste executable section
+    if (out.text_size == 0 && out.exec_count > 0) {
+        int largest = 0;
+        for (int i = 1; i < out.exec_count; i++)
+            if (out.exec_sections[i].size > out.exec_sections[largest].size) largest = i;
+        out.text_start = out.exec_sections[largest].start;
+        out.text_size = out.exec_sections[largest].size;
+    }
+    return out.text_size > 0 || out.exec_count > 0;
 }
 
 // Pattern: "48 8B 05 ? ? ? ? 48 85 C0" — ? = wildcard

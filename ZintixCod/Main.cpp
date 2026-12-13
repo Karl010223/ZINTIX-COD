@@ -237,10 +237,13 @@ static void dma_thread_fn()
             auto& pl = snap.players[i];
             auto& d = details[i];
             if (!cod::plausible_pos(d.pos)) continue;
-            if (d.health == 0) continue; // tote spieler (health=0) rausfiltern
-
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
+
+            // health: wenn name_array gelesen und health <= 0 → tot, nicht anzeigen
+            // d.health ist 0 wenn nicht gelesen (default) → zeig trotzdem an
+            bool health_read = (d.health != 0); // 0 = nicht gelesen ODER exakt 0
+            if (health_read && d.health < 0) continue; // tot (negative = invalid)
 
             pl.valid = true;
             pl.team = slots[i].team;
