@@ -117,9 +117,10 @@ namespace zx {
     inline int   i_aimdev_state = 1; // 0 = rot, 1 = gelb, 2 = grün
     inline const char* const i_aimdev_state_text[] = { "Nicht gefunden", "Verbindet…", "Verbunden" };
     inline int   i_aimdev = 0;
-    inline const char* const i_aimdev_items[] = { "KMBox B+", "KMBox Net", "Makcu", "Arduino (Serial)", "Keins" };
+    inline const char* const i_aimdev_items[] = { "KMBox B+", "KMBox Net", "Makcu", "Arduino (Serial)", "Keins", "Makcu Controller" };
     inline char  s_aimdev_port[64] = "COM3";
     inline int   i_aimdev_baud = 0;
+    inline float f_makcu_strength = 1.0f; // Makcu Controller: Pixel->Zaehler (0.5=sanft, 2.0=aggressiv)
     inline const char* const i_aimdev_baud_items[] = { "115200", "4000000", "9600" };
     inline int   i_overlay_monitor = 1;
     inline const char* const i_overlay_monitor_items[] = { "Monitor 1 (2560×1440)", "Monitor 2 (1920×1080)", "Monitor 3 (1920×1080)" };
@@ -488,9 +489,10 @@ namespace zx {
             ImGui::TableSetColumnIndex(1);
             BeginCard("##c4_1_0", T("Aim-Device", "Aim device"));
             { const char* tx[] = { T("Nicht gefunden", "Not found"), T("Verbindet…", "Connecting…"), T("Verbunden", "Connected") }; Status("Device Status", i_aimdev_state, tx[i_aimdev_state < 0 ? 0 : (i_aimdev_state > 2 ? 2 : i_aimdev_state)]); }
-            { const char* it[] = { "KMBox B+", "KMBox Net", "Makcu", "Arduino (Serial)", T("Keins", "None") }; Combo("Aim Device", &i_aimdev, it, IM_ARRAYSIZE(it)); }
+            { const char* it[] = { "KMBox B+", "KMBox Net", "Makcu", "Arduino (Serial)", T("Keins", "None"), "Makcu Controller" }; Combo("Aim Device", &i_aimdev, it, IM_ARRAYSIZE(it)); }
             Input(T("COM-Port / IP", "COM port / IP"), s_aimdev_port, sizeof(s_aimdev_port));
             Combo("Baudrate", &i_aimdev_baud, i_aimdev_baud_items, IM_ARRAYSIZE(i_aimdev_baud_items));
+            if (i_aimdev == 5) Slider<float>("Stick Strength", &f_makcu_strength, 0.3f, 3.0f, "%.1f");
             if (Button(T("Device verbinden", "Connect device"))) { /* TODO: Aktion */ }
             EndCard();
             BeginCard("##c4_1_1", T("Spiel-Auflösung", "Game resolution"));

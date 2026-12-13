@@ -213,29 +213,33 @@ inline bool apply_offsets(const njson& profile) {
     else if (profile.contains("globals") && profile["globals"].is_object()) o = &profile["globals"];
     else return false;
 
-    auto set = [](uintptr_t& dst, uintptr_t v) { if (v != 0) dst = v; };
+    // 0 ist gueltig ("Funktion aus"), fehlende Felder kommen als jp()=0 UND key fehlt im json
+    auto set = [&o](uintptr_t& dst, uintptr_t v, const char* key) {
+        if (o->contains(key)) dst = v;
+    };
 
-    set(cod::globals::ref_def,            jp(*o, "ref_def_ptr"));
-    if (cod::globals::ref_def == 0xE7C8828) set(cod::globals::ref_def, jp(*o, "ref_def"));
-    set(cod::globals::name_array,         jp(*o, "name_array"));
-    set(cod::globals::camera_base,        jp(*o, "camera_base"));
-    set(cod::globals::game_mode,          jp(*o, "game_mode"));
-    set(cod::globals::weapon_definitions, jp(*o, "weapon_definitions"));
-    set(cod::globals::loot_ptr,           jp(*o, "loot_ptr"));
-    set(cod::globals::distribute,         jp(*o, "distribute"));
-    set(cod::camera::base, jp(*o, "camera_base"));
-    set(cod::camera::pos,  jp(*o, "camera_pos"));
-    set(cod::local::visible_client_bits, jp(*o, "visible_client_bits"));
-    set(cod::local::scoreboard,          jp(*o, "scoreboard"));
-    set(cod::local::scoreboard_size,     jp(*o, "scoreboardsize"));
-    set(cod::player::size,  jp(*o, "Player.size"));
-    set(cod::player::valid, jp(*o, "Player.valid"));
-    set(cod::player::pos,   jp(*o, "Player.pos"));
-    set(cod::player::team,  jp(*o, "Player.team"));
-    set(cod::player::stance,jp(*o, "Player.stance"));
-    set(cod::bone::base_pos,  jp(*o, "Bone.bone_base"));
-    set(cod::bone::size,      jp(*o, "Bone.size"));
-    set(cod::bone::offset,    jp(*o, "Bone.offset"));
+    set(cod::globals::ref_def,            jp(*o, "ref_def_ptr"), "ref_def_ptr");
+    if (!o->contains("ref_def_ptr") && o->contains("ref_def"))
+        set(cod::globals::ref_def,        jp(*o, "ref_def"), "ref_def");
+    set(cod::globals::name_array,         jp(*o, "name_array"), "name_array");
+    set(cod::globals::camera_base,        jp(*o, "camera_base"), "camera_base");
+    set(cod::globals::game_mode,          jp(*o, "game_mode"), "game_mode");
+    set(cod::globals::weapon_definitions, jp(*o, "weapon_definitions"), "weapon_definitions");
+    set(cod::globals::loot_ptr,           jp(*o, "loot_ptr"), "loot_ptr");
+    set(cod::globals::distribute,         jp(*o, "distribute"), "distribute");
+    set(cod::camera::base, jp(*o, "camera_base"), "camera_base");
+    set(cod::camera::pos,  jp(*o, "camera_pos"), "camera_pos");
+    set(cod::local::visible_client_bits, jp(*o, "visible_client_bits"), "visible_client_bits");
+    set(cod::local::scoreboard,          jp(*o, "scoreboard"), "scoreboard");
+    set(cod::local::scoreboard_size,     jp(*o, "scoreboardsize"), "scoreboardsize");
+    set(cod::player::size,  jp(*o, "Player.size"), "Player.size");
+    set(cod::player::valid, jp(*o, "Player.valid"), "Player.valid");
+    set(cod::player::pos,   jp(*o, "Player.pos"), "Player.pos");
+    set(cod::player::team,  jp(*o, "Player.team"), "Player.team");
+    set(cod::player::stance,jp(*o, "Player.stance"), "Player.stance");
+    set(cod::bone::base_pos,  jp(*o, "Bone.bone_base"), "Bone.bone_base");
+    set(cod::bone::size,      jp(*o, "Bone.size"), "Bone.size");
+    set(cod::bone::offset,    jp(*o, "Bone.offset"), "Bone.offset");
     return true;
 }
 

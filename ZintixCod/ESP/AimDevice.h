@@ -1,4 +1,4 @@
-// Aim-Device: Serial-Kommunikation fuer KMBox, Makcu, Arduino.
+// Aim-Device: Serial-Kommunikation fuer KMBox, Makcu, Arduino, Makcu Controller.
 // Sendet Mausbewegungen ueber COM-Port oder Netzwerk.
 // Jedes Device hat sein eigenes Protokoll.
 #pragma once
@@ -6,9 +6,11 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include "MakcuSimple.h"
 
 namespace zx {
-	extern int   i_aimdev;        // 0=KMBox B+, 1=KMBox Net, 2=Makcu, 3=Arduino, 4=Keins
+	extern int   i_aimdev;        // 0=KMBox B+, 1=KMBox Net, 2=Makcu, 3=Arduino, 4=Keins, 5=Makcu Controller
+	extern float f_makcu_strength; // Makcu Controller: Pixel->Zaehler Staerke (0.5-2.0)
 	extern char  s_aimdev_port[64];
 	extern int   i_aimdev_baud;   // 0=115200, 1=4000000, 2=9600
 	extern int   i_aimdev_state;  // 0=rot, 1=gelb, 2=gruen
@@ -139,11 +141,31 @@ inline bool send_arduino(float dx, float dy)
 	return g_serial.send(buf, static_cast<int>(strlen(buf)));
 }
 
+// Makcu Controller: km.move() Textprotokoll mit Pixel-zu-Zaehler-Umrechnung + Dithering
+inline bool send_makcu_controller(float dx, float dy)
+{
+	int cx, cy;
+	makcu::pixel_to_counts(dx, dy, zx::f_makcu_strength, cx, cy);
+	if (cx == 0 && cy == 0) return true;
+	return makcu::move(cx, cy);
+}
+
 // --- haupt-interface ---
 
 inline bool connect_device()
 {
 	if (zx::i_aimdev == 4) { // keins
+		zx::i_aimdev_state = 0;
+		return false;
+	}
+	// Makcu Controller: eigene connect-logik (auto-detect)
+	if (zx::i_aimdev == 5) {
+		zx::i_aimdev_state = 1;
+		if (makcu::connect(zx::s_aimdev_port[0] ? zx::s_aimdev_port : nullptr)) {
+			zx::i_aimdev_state = 2;
+			return true;
+		}
+		printf("[AIM] Makcu Controller: %s\n", makcu::g_error);
 		zx::i_aimdev_state = 0;
 		return false;
 	}
@@ -159,15 +181,22 @@ inline bool connect_device()
 
 inline void disconnect_device()
 {
-	g_serial.close();
+	if (zx::i_aimdev == 5) makcu::disconnect();
+	else g_serial.close();
 	zx::i_aimdev_state = 0;
 }
 
 // sende mausbewegung ueber das aktive device
 inline bool send_move(float dx, float dy)
 {
-	if (!g_serial.is_connected()) return false;
 	if (dx == 0.0f && dy == 0.0f) return true;
+
+	if (zx::i_aimdev == 5) {
+		if (!makcu::g_connected) return false;
+		return send_makcu_controller(dx, dy);
+	}
+
+	if (!g_serial.is_connected()) return false;
 
 	switch (zx::i_aimdev) {
 		case 0: return send_kmbox_bplus(dx, dy);
