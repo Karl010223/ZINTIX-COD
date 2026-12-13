@@ -295,23 +295,55 @@ int main(int, char**)
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        // ESP zeichnen (immer, auch wenn menu offen)
-        if (g_state.valid) {
+        // ESP overlay (immer zeichnen fuer status + esp)
+        {
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(ImVec2(static_cast<float>(screen_w), static_cast<float>(screen_h)));
             ImGui::Begin("##esp", nullptr,
                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            esp::render_frame(g_state, dl);
 
-            // watermark
-            if (zx::b_watermark)
-                esp::draw_text_shadow(dl, 10.0f, 10.0f, IM_COL32(47, 155, 255, 180), "ZINTIX");
+            // ESP zeichnen wenn state valid
+            if (g_state.valid) {
+                esp::render_frame(g_state, dl);
+            }
+
+            // Status-Anzeige oben links (immer sichtbar)
+            float sy = 10.0f;
+            if (zx::b_watermark) {
+                esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(47, 155, 255, 180), "ZINTIX");
+                sy += 18.0f;
+            }
             if (zx::b_show_fps) {
                 char fps_buf[16];
                 snprintf(fps_buf, sizeof(fps_buf), "%.0f FPS", io.Framerate);
-                esp::draw_text_shadow(dl, 10.0f, 28.0f, IM_COL32(180, 180, 180, 180), fps_buf);
+                esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(180, 180, 180, 180), fps_buf);
+                sy += 18.0f;
+            }
+            // debug status
+            {
+                const char* dma_txt[] = { "DMA: Getrennt", "DMA: Verbindet...", "DMA: Verbunden" };
+                ImU32 dma_col[] = { IM_COL32(255, 80, 80, 200), IM_COL32(255, 200, 50, 200), IM_COL32(50, 255, 100, 200) };
+                int ds = zx::i_dma_state < 0 ? 0 : (zx::i_dma_state > 2 ? 2 : zx::i_dma_state);
+                esp::draw_text_shadow(dl, 10.0f, sy, dma_col[ds], dma_txt[ds]);
+                sy += 18.0f;
+
+                if (zx::i_dma_state == 2) {
+                    char buf[128];
+                    snprintf(buf, sizeof(buf), "ESP: %s | ci=0x%llX cb=0x%llX",
+                        g_state.valid ? "OK" : "NICHT BEREIT",
+                        (unsigned long long)g_state.client_info,
+                        (unsigned long long)g_state.client_base);
+                    esp::draw_text_shadow(dl, 10.0f, sy, g_state.valid ? IM_COL32(50, 255, 100, 200) : IM_COL32(255, 200, 50, 200), buf);
+                    sy += 18.0f;
+
+                    if (g_state.valid) {
+                        snprintf(buf, sizeof(buf), "Spieler: local=%d cam=(%.0f,%.0f,%.0f)",
+                            g_state.local_index, g_state.camera.x, g_state.camera.y, g_state.camera.z);
+                        esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(180, 180, 180, 180), buf);
+                    }
+                }
             }
             ImGui::End();
         }
