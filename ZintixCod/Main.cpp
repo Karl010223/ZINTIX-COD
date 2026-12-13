@@ -28,6 +28,7 @@
 #include "ESP/Renderer.h"
 #include "ESP/OffsetSync.h"
 #include "Input/MakcuSimple.h"
+#include "ESP/AimDevice.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -176,11 +177,10 @@ static void dma_thread_fn()
             valid_slots[valid_count++] = { i, cb + (std::uint64_t)i * cod::player::size, slots[i].pos_ptr };
         }
 
-        // pos + health + name + alive + bone_ptr in einem Scatter
+        // pos + health + name + bone_ptr in einem Scatter
         struct DetailData {
             cod::Vec3 pos;
             int32_t health;
-            int32_t alive; // aus name_array, 0 = tot
             char name[37];
             uint64_t bone_mtx;
         };
@@ -195,7 +195,6 @@ static void dma_thread_fn()
                 if (cod::is_heap(na_base) && slots[i].name_idx >= 0 && slots[i].name_idx < 1000) {
                     auto ne = na_base + (uint64_t)slots[i].name_idx * cod::name_array::size;
                     VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health, nullptr);
-                    VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_alive, 4, (PBYTE)&details[i].alive, nullptr);
                     VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name, nullptr);
                 }
                 if (cod::is_heap(bone_base)) {
@@ -238,7 +237,7 @@ static void dma_thread_fn()
             auto& pl = snap.players[i];
             auto& d = details[i];
             if (!cod::plausible_pos(d.pos)) continue;
-            if (!d.alive) continue; // tote spieler sofort rausfiltern
+            if (d.health == 0) continue; // tote spieler (health=0) rausfiltern
 
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
@@ -409,14 +408,30 @@ int main(int, char**)
         printf("[OFFSET] === %s — verwende kompilierte Offsets ===\n", offsetsync::g_status);
     }
 
-    // Makcu Controller-FW verbinden (Auto-detect COM-Port)
-    printf("[MAKCU] Suche Controller...\n");
-    if (makcu::connect()) {
-        zx::i_aimdev_state = 2; // connected
-        printf("[MAKCU] Aimbot -> Controller (km.move)\n");
-    } else {
-        printf("[MAKCU] Nicht gefunden: %s — Aimbot nutzt SendInput\n", makcu::g_error);
-        zx::i_aimdev_state = 0;
+    // Aim-Device: SetupAPI auto-detect
+    {
+        char found_port[64] = {};
+        int dev = aim::auto_detect_device(found_port, sizeof(found_port));
+        if (dev >= 0) {
+            if (dev == 5 || dev == 2) { // Makcu Controller oder Makcu binaer
+                if (makcu::connect(found_port)) {
+                    zx::i_aimdev = dev;
+                    zx::i_aimdev_state = 2;
+                    snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
+                    printf("[AIM] Verbunden: %s auf %s\n", dev == 5 ? "Makcu Controller" : "Makcu", found_port);
+                } else {
+                    printf("[AIM] %s erkannt auf %s aber connect fehlgeschlagen\n", dev == 5 ? "Makcu Controller" : "Makcu", found_port);
+                }
+            } else {
+                zx::i_aimdev = dev;
+                zx::i_aimdev_state = 2;
+                snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
+                printf("[AIM] Verbunden: Device %d auf %s\n", dev, found_port);
+            }
+        } else {
+            printf("[AIM] Kein Device erkannt — Aimbot nutzt SendInput\n");
+            zx::i_aimdev_state = 0;
+        }
     }
 
     WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc;
