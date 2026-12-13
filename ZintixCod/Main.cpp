@@ -46,7 +46,7 @@ void DumpPlayers(Ctx& ctx, std::uint64_t base, std::uint64_t clientInfo, std::ui
 {
 	if (!cod::is_heap(clientBase)) { Log("    spieler: client_base ungueltig, uebersprungen"); return; }
 	const std::uint64_t now = GetTickCount64();
-	const int localIdx = cod::rd<std::int32_t>(ReadMem, &ctx, clientInfo + cod::local::index);
+	const int localIdx = cod::read_local_index(ReadMem, &ctx, clientInfo);
 	constexpr int kSlots = cod::kMaxSlots;
 	const char* const labels[5] = { "<100m", "<250m", "<500m", "<1000m", ">=1000m" };
 	const float limits[4] = { 100.0f, 250.0f, 500.0f, 1000.0f };
@@ -160,10 +160,12 @@ int main(int argc, char** argv)
 			const auto r = cod::rd<cod::RefDef>(ReadMem, &ctx, rd);
 			Log("    refdef: %dx%d fov=%.3f/%.3f", r.width, r.height, r.fov.x, r.fov.y);
 		}
-		const auto cam = cod::decrypt_camera_origin(ReadMem, &ctx, base + cod::camera::base);
-		const auto raw = cod::rd<cod::Vec3>(ReadMem, &ctx, base + cod::camera::base + 0x1F4);
-		Log("    camera: dec=(%.1f %.1f %.1f) raw1F4=(%.1f %.1f %.1f)", cam.x, cam.y, cam.z, raw.x, raw.y, raw.z);
-		DumpPlayers(ctx, base, ci, cb2, cod::plausible_pos(cam) ? cam : raw, tracker);
+		const auto camPtr = cod::rd<std::uint64_t>(ReadMem, &ctx, base + cod::camera::base);
+		const auto cam = cod::read_camera_pos(ReadMem, &ctx, camPtr);
+		const auto ang = cod::read_camera_angles(ReadMem, &ctx, camPtr);
+		Log("    camera: pos=(%.1f %.1f %.1f) angles=(%.1f %.1f) ptr=0x%llX",
+			cam.x, cam.y, cam.z, ang.x, ang.y, (unsigned long long)camPtr);
+		DumpPlayers(ctx, base, ci, cb2, cam, tracker);
 		Sleep(1000);
 	}
 	// --- DELTA-SCANNER: liest Slots 2x mit Pause, findet was sich AENDERT (=Position) ---
