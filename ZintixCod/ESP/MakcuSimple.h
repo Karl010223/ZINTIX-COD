@@ -24,8 +24,8 @@ inline bool connect(const char* port_name = "")
     if (port_name && port_name[0]) {
         snprintf(port, sizeof(port), "\\\\.\\%s", port_name);
     } else {
-        // Auto-detect: COM3-COM20 durchprobieren
-        for (int i = 3; i <= 20; ++i) {
+        // Auto-detect: COM1-COM20 durchprobieren
+        for (int i = 1; i <= 20; ++i) {
             snprintf(port, sizeof(port), "\\\\.\\COM%d", i);
             HANDLE h = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                 OPEN_EXISTING, 0, nullptr);

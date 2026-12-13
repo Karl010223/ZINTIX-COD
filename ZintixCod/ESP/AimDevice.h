@@ -251,7 +251,7 @@ inline int identify_device(const char* port)
 inline int auto_detect_device(char* found_port, int port_buf_size)
 {
 	printf("[AIM] Auto-Detect: scanne COM3-COM20...\n");
-	for (int i = 3; i <= 20; ++i) {
+	for (int i = 1; i <= 20; ++i) {
 		char port[32];
 		snprintf(port, sizeof(port), "\\\\.\\COM%d", i);
 
