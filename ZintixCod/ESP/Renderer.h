@@ -713,52 +713,43 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		if (!feet_ok || !head_ok) { ++w2s_fail; continue; }
 		++w2s_ok;
 
-		// Box-Hoehe: abs() fuer beide Richtungen (UP kann invertiert sein)
+		// Box-Hoehe: abs()
 		float box_h = screen_feet.y - screen_head.y;
 		if (box_h < 0) {
 			box_h = -box_h;
 			Vec2i tmp = screen_feet; screen_feet = screen_head; screen_head = tmp;
 		}
-		if (box_h < 4.0f) continue;
-		const float box_w = box_h * 0.42f;
-		const float bx = screen_head.x - box_w * 0.5f;
-		const float by = screen_head.y;
 
 		++drawn;
 
-		// IMMER zeichnen: gruener Kreis + Box (zum Debuggen gut sichtbar)
-		dl->AddCircleFilled(ImVec2(screen_feet.x, screen_feet.y), 5.0f, IM_COL32(0, 255, 0, 255));
-		const Box2D box = { bx, by, box_w, box_h, true };
+		// IMMER: farbiger Punkt an Spielerposition (auch weit weg)
+		dl->AddCircleFilled(ImVec2(screen_feet.x, screen_feet.y), 4.0f, box_col);
 
-		// --- box ---
-		if (zx::b_esp_box) {
-			switch (zx::i_box_style) {
-				case 0: draw_box_2d(dl, box, box_col, zx::f_esp_thick); break;
-				default: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
+		// Distanz immer anzeigen
+		{
+			char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
+			draw_text_shadow(dl, screen_feet.x + 6.0f, screen_feet.y - 6.0f,
+				IM_COL32(200, 200, 200, 220), buf);
+		}
+
+		// Box nur wenn nah genug fuer > 2px
+		if (box_h >= 2.0f) {
+			const float box_w = box_h * 0.42f;
+			const Box2D box = { screen_head.x - box_w * 0.5f, screen_head.y, box_w, box_h, true };
+			if (zx::b_esp_box) {
+				switch (zx::i_box_style) {
+					case 0: draw_box_2d(dl, box, box_col, zx::f_esp_thick); break;
+					default: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
+				}
 			}
+
+			if (zx::b_esp_health) draw_healthbar(dl, box, cp.health, 150);
 		}
 
-		// --- healthbar ---
-		if (zx::b_esp_health) {
-			draw_healthbar(dl, box, cp.health, 150);
-		}
-
-		float text_y = box.y + box.h + 2.0f;
-		const float text_x = box.x + box.w * 0.5f;
-
-		// --- name ---
+		// Name unter dem Punkt
 		if (zx::b_esp_name && cp.name[0]) {
-			const ImVec2 ts = ImGui::CalcTextSize(cp.name);
-			draw_text_shadow(dl, text_x - ts.x * 0.5f, text_y, col4(zx::b_esp_name_col), cp.name);
-			text_y += ts.y + 1.0f;
-		}
-
-		// --- distanz ---
-		if (zx::b_esp_dist) {
-			char buf[16];
-			snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
-			const ImVec2 ts = ImGui::CalcTextSize(buf);
-			draw_text_shadow(dl, text_x - ts.x * 0.5f, text_y, col4(zx::b_esp_dist_col), buf);
+			draw_text_shadow(dl, screen_feet.x + 6.0f, screen_feet.y + 6.0f,
+				col4(zx::b_esp_name_col), cp.name);
 		}
 
 		// --- snaplines ---
