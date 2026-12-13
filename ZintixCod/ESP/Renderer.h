@@ -713,12 +713,22 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		if (!feet_ok || !head_ok) { ++w2s_fail; continue; }
 		++w2s_ok;
 
-		const float box_h = screen_feet.y - screen_head.y;
+		// Box-Hoehe: abs() fuer beide Richtungen (UP kann invertiert sein)
+		float box_h = screen_feet.y - screen_head.y;
+		if (box_h < 0) {
+			box_h = -box_h;
+			Vec2i tmp = screen_feet; screen_feet = screen_head; screen_head = tmp;
+		}
 		if (box_h < 4.0f) continue;
 		const float box_w = box_h * 0.42f;
-		const Box2D box = { screen_head.x - box_w * 0.5f, screen_head.y, box_w, box_h, true };
+		const float bx = screen_head.x - box_w * 0.5f;
+		const float by = screen_head.y;
 
 		++drawn;
+
+		// IMMER zeichnen: gruener Kreis + Box (zum Debuggen gut sichtbar)
+		dl->AddCircleFilled(ImVec2(screen_feet.x, screen_feet.y), 5.0f, IM_COL32(0, 255, 0, 255));
+		const Box2D box = { bx, by, box_w, box_h, true };
 
 		// --- box ---
 		if (zx::b_esp_box) {
