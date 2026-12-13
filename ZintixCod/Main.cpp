@@ -5,6 +5,9 @@
 #include <cstdarg>
 #include <cstdint>
 #include <string>
+#include <vector>
+#include <map>
+#include <algorithm>
 #include "vmmdll.h"
 #include "CodSDK.h"
 #include "Entities.h"
