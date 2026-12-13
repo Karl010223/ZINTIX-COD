@@ -67,15 +67,15 @@ struct local {
 
 struct player {
     inline static constexpr uintptr_t size         = 0x2EE0;  // Dumper (7109 refs)
-    inline static constexpr uintptr_t valid        = 0x2350;  // unverifiziert
-    inline static constexpr uintptr_t pos          =  0x358;  // Probe (30/64 slots)
+    inline static constexpr uintptr_t valid        = 0x10B5;  // 0x2350 - 0x129B (Vyper shift)
+    inline static constexpr uintptr_t pos          = 0x08B0;  // 0x2068 - 0x17B8 (Vyper shift)
     inline static constexpr uintptr_t pos_data     =   0xF8;
-    inline static constexpr uintptr_t team         =   0x2000; // unverifiziert (Vyper: -0x1774 shift)
+    inline static constexpr uintptr_t team         = 0x088C;  // 0x2000 - 0x1774 (Vyper shift)
     inline static constexpr uintptr_t stance       = 0x7C1;
-    inline static constexpr uintptr_t weapon_index =  0x1D34;
+    inline static constexpr uintptr_t weapon_index = 0x1D34;
     inline static constexpr uintptr_t weapon_obj   =  0x200;
     inline static constexpr uintptr_t usercmd      =  0x308;
-    inline static constexpr uintptr_t health       =  0x52C;  // Probe (58/64 slots)
+    inline static constexpr uintptr_t health       =  0x600;
 };
 
 struct bone {
