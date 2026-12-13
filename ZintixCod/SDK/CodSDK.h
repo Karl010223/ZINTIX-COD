@@ -190,15 +190,9 @@ inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t bas
 {
     if (!decrypt_rva::stub_client_info || !decrypt_rva::client_info_enc) return 0;
     std::uint64_t enc = rd<std::uint64_t>(fn, ctx, base + decrypt_rva::client_info_enc);
-    printf("[EMU-DBG] ci: base=0x%llX enc_rva=0x%llX enc_val=0x%llX stub=0x%llX peb=0x%llX\n",
-        (unsigned long long)base, (unsigned long long)decrypt_rva::client_info_enc,
-        (unsigned long long)enc, (unsigned long long)decrypt_rva::stub_client_info,
-        (unsigned long long)peb);
     if (!enc) return 0;
-    emu::DecryptEmulator e(fn, ctx, base, peb, true);
-    auto r = e.run_decrypt(decrypt_rva::stub_client_info, enc);
-    printf("[EMU-DBG] ci: result=0x%llX insns=%d\n", (unsigned long long)r, e.get_insn_count());
-    return r;
+    emu::DecryptEmulator e(fn, ctx, base, peb);
+    return e.run_decrypt(decrypt_rva::stub_client_info, enc);
 }
 
 inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)

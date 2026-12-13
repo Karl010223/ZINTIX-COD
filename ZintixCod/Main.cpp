@@ -128,6 +128,24 @@ int main(int argc, char** argv)
 		: stamp == cod::globals::timestamp ? "passt zum globals-Stand" : "PASST ZU KEINEM, Offsets veraltet");
 
 	Log("\n--- Decrypt via Emulator ---");
+	// Debug: zeige was der Emulator liest
+	{
+		uint64_t dbg_enc = cod::rd<uint64_t>(ReadMem, &ctx, base + cod::decrypt_rva::client_info_enc);
+		Log("[DBG] client_info_enc: base+0x%llX = 0x%llX (enc_val=0x%llX)",
+			(unsigned long long)cod::decrypt_rva::client_info_enc,
+			(unsigned long long)(base + cod::decrypt_rva::client_info_enc),
+			(unsigned long long)dbg_enc);
+		Log("[DBG] stub_ci=0x%llX stub_cb=0x%llX peb=0x%llX",
+			(unsigned long long)cod::decrypt_rva::stub_client_info,
+			(unsigned long long)cod::decrypt_rva::stub_client_base,
+			(unsigned long long)peb);
+		// Teste ob der Stub-Code lesbar ist
+		uint8_t stub_bytes[8] = {};
+		ReadMem(&ctx, base + cod::decrypt_rva::stub_client_info, stub_bytes, 8);
+		Log("[DBG] stub_ci bytes: %02X %02X %02X %02X %02X %02X %02X %02X",
+			stub_bytes[0], stub_bytes[1], stub_bytes[2], stub_bytes[3],
+			stub_bytes[4], stub_bytes[5], stub_bytes[6], stub_bytes[7]);
+	}
 
 	cod::CullTracker tracker(0); // Filter aus, bis die Messung die Grenze zeigt
 	for (int i = 0; i < 10; ++i) {
