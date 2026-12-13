@@ -1,10 +1,6 @@
 // Call of Duty (Warzone) SDK: Offsets fuer Build 0x6B0296AE
-// Globals aktualisiert via Zintix Offset Dumper (pattern-scan + RIP-referenz-scan).
-//
-// ACHTUNG: Die Decrypt-Routinen (decrypt_client_info, decrypt_client_base, decrypt_bone_base)
-// sind noch vom alten Build (0x6A6D4AEF) und funktionieren NICHT mit dem neuen Build.
-// Die Routinen muessen aus IDA/Ghidra oder einem UC-Paste fuer Build 0x6B0296AE aktualisiert werden.
-// Struct-Offsets (player::size, bone::offset etc.) sind ebenfalls noch ungeprueft.
+// Quelle: Zintix Offset Dumper (pattern-scan + PEB-scan + refscan)
+// Decrypt via Emulator (fuehrt Game-Stubs direkt via DMA aus)
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -13,41 +9,36 @@
 
 namespace cod {
 
-// Build 0x6B0296AE — globals (Vyper, Fremdabzug 03.12.2026)
+// Build 0x6B0296AE — globals (Zintix Dumper)
 struct globals {
     inline static constexpr uintptr_t timestamp             = 0x6B0296AE;
-    inline static constexpr uintptr_t ref_def               =  0xE7C8828; // Vyper
-    inline static constexpr uintptr_t name_array            =  0xE87E168; // Vyper
-    inline static constexpr uintptr_t camera_base           =  0xE30ADE0; // Vyper
-    inline static constexpr uintptr_t game_mode             =  0xD72B630; // Vyper
-    inline static constexpr uintptr_t weapon_definitions    =         0; // UNBEKANNT (Vyper: ungerade Adresse = Werkzeugfehler)
-    inline static constexpr uintptr_t loot_ptr              =  0xF731B48; // Vyper
-    inline static constexpr uintptr_t distribute            =         0; // UNBEKANNT (nicht in Quelle)
-    inline static constexpr uintptr_t lobby_data            =  0xE0DA8F0; // alter Wert, unverifiziert
-    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // alter Wert, unverifiziert
+    inline static constexpr uintptr_t ref_def               =  0xC6968B8; // Dumper
+    inline static constexpr uintptr_t name_array            =         0; // Dumper: nicht gefunden
+    inline static constexpr uintptr_t camera_base           =  0xC3D1CF0; // Dumper
+    inline static constexpr uintptr_t game_mode             = 0x120B8138; // Dumper
+    inline static constexpr uintptr_t weapon_definitions    =  0xD18F3CC; // Dumper
+    inline static constexpr uintptr_t loot_ptr              =  0xE3C8600; // Dumper
+    inline static constexpr uintptr_t distribute            =  0xDFEB838; // Dumper
+    inline static constexpr uintptr_t lobby_data            =  0xD72C198; // Dumper
+    inline static constexpr uintptr_t ms_compassSystemArray =         0; // Dumper: gleiches Pattern wie camera, falsch
 };
 
-// Build 0x6B0296AE — decrypt RVAs (Vyper offsets)
+// Build 0x6B0296AE — decrypt (Dumper: PEB-Scanner + Encrypt-Scanner)
+// Emulator fuehrt die Stubs direkt aus, braucht keine decompilierten Routinen
 struct decrypt_rva {
-    inline static constexpr uintptr_t client_info_enc  =  0xE75C8B0; // Vyper: Read<>(base + 0xE75C8B0)
-    inline static constexpr uintptr_t client_info_key  =  0xD35966C; // Vyper: xor rcx, [base + 0xD35966C]
-    inline static constexpr uintptr_t client_base_enc  =   0x27F398; // Vyper: Read<>(client_info + 0x27F398)
-    inline static constexpr uintptr_t client_base_key  =  0xD359688; // Vyper: xor r15, [base + 0xD359688]
-    inline static constexpr uintptr_t bone_enc         = 0x12DC6EE8; // Vyper: Read<>(base + 0x12DC6EE8)
-    inline static constexpr uintptr_t bone_key         =  0xD35978C; // Vyper: mov r9, [base + 0xD35978C]
-    // Build 0x6B0298F1 Decrypt-Stubs (aus PE-Dump, PEB-access pattern scan)
-    // 0x96C8EC0: PEB@+0x13, 1-arg dispatcher (client_info)
-    // 0x96CDD00: PEB@+0x15, 2-arg dispatcher (client_base)
-    // 0x96C8D50: PEB@+0x183, variant
-    // 0x96CDB70: PEB@+0x1A5, variant
-    // bone_base stub: nicht per PEB-pattern gefunden
-    inline static constexpr uintptr_t stub_client_info =  0x96C8EC0;
-    inline static constexpr uintptr_t stub_client_base =  0x96CDD00;
-    inline static constexpr uintptr_t stub_bone_base   =  0x96CDB70; // variant, muss getestet werden
+    inline static constexpr uintptr_t client_info_enc  = 0x11DC50F8; // Dumper: PEB-Scanner enc
+    inline static constexpr uintptr_t client_info_key  =         0; // nicht noetig fuer Emulator
+    inline static constexpr uintptr_t client_base_enc  = 0x11DC5140; // Dumper: PEB-Scanner enc
+    inline static constexpr uintptr_t client_base_key  =         0;
+    inline static constexpr uintptr_t bone_enc         = 0x11DC50F8; // Dumper: gleich wie ci (prufen)
+    inline static constexpr uintptr_t bone_key         =         0;
+    inline static constexpr uintptr_t stub_client_info =  0x94F6940; // Dumper: PEB-Scanner
+    inline static constexpr uintptr_t stub_client_base =  0x94F7730; // Dumper: PEB-Scanner
+    inline static constexpr uintptr_t stub_bone_base   =  0x94F6940; // Dumper: gleich wie ci (prufen)
 };
 
 struct camera {
-    inline static constexpr uintptr_t base     = 0xE30ADE0; // Vyper
+    inline static constexpr uintptr_t base     = 0xC3D1CF0; // Dumper
     inline static constexpr uintptr_t pos      =     0x20C;
     inline static constexpr uintptr_t pos_enc  =     0x160;
     inline static constexpr uintptr_t pos_key  =     0x16C;
@@ -70,7 +61,7 @@ struct local {
 // Diese Werte sind vom aelteren Build und WAHRSCHEINLICH FALSCH.
 // Brauchen eigenen Abzug oder Vyper-Spielerfelder.
 struct player {
-    inline static constexpr uintptr_t size         = 0x3058;  // unverifiziert
+    inline static constexpr uintptr_t size         = 0x2EE0;  // Dumper (7109 refs)
     inline static constexpr uintptr_t valid        = 0x2350;  // unverifiziert (Vyper: -0x129B shift)
     inline static constexpr uintptr_t pos          =  0x2068; // unverifiziert (Vyper: -0x17B8 shift)
     inline static constexpr uintptr_t pos_data     =   0xF8;
@@ -94,7 +85,7 @@ struct bone {
 
 struct entity {
     inline static constexpr uintptr_t predictedPlayerEntity = 0x1C2858;
-    inline static constexpr uintptr_t size                  =   0x720;
+    inline static constexpr uintptr_t size                  =   0x7D0; // Dumper (11234 refs)
     inline static constexpr uintptr_t nextState_number      =   0x1D8;
     inline static constexpr uintptr_t nextState_eType       =   0x1E0;
     inline static constexpr uintptr_t local_pos             =   0x1FC;
@@ -103,25 +94,25 @@ struct entity {
 };
 
 struct name_array {
-    inline static constexpr uintptr_t ptr          = 0xE87E168; // Vyper
-    inline static constexpr uintptr_t pos          =    0x3038; // Vyper
-    inline static constexpr uintptr_t size         =      0xD0; // Vyper
+    inline static constexpr uintptr_t ptr          =         0; // name_array global nicht gefunden
+    inline static constexpr uintptr_t pos          =    0x3038;
+    inline static constexpr uintptr_t size         =      0xD0; // Dumper (684 refs)
     inline static constexpr uintptr_t entry_name   =      0x10;
     inline static constexpr uintptr_t entry_health =      0x90;
     inline static constexpr uintptr_t entry_alive  =      0x78;
 };
 
 struct loot {
-    inline static constexpr uintptr_t ptr          = 0xF731B48; // Vyper
-    inline static constexpr uintptr_t size         =     0x890; // Vyper
-    inline static constexpr uintptr_t pos          =     0x178; // Vyper
-    inline static constexpr uintptr_t valid1       =     0x878; // Vyper (loot_valid1)
-    inline static constexpr uintptr_t valid2       =     0x888; // Vyper (loot_valid2)
+    inline static constexpr uintptr_t ptr          = 0xE3C8600; // Dumper
+    inline static constexpr uintptr_t size         =     0x890; // Dumper (233 refs)
+    inline static constexpr uintptr_t pos          =     0x178;
+    inline static constexpr uintptr_t valid1       =     0x878;
+    inline static constexpr uintptr_t valid2       =     0x888;
     inline static constexpr uintptr_t valid_supply =     0x849;
 };
 
 struct lobby {
-    inline static constexpr uintptr_t data                    = 0xE0DA8F0; // refscan
+    inline static constexpr uintptr_t data                    = 0xD72C198; // Dumper
     inline static constexpr uintptr_t Party_GetMemberPlatform = 0x30D3460;
     inline static constexpr uintptr_t members                 =    0x20E8;
     inline static constexpr uintptr_t member_size             =     0x160;
@@ -194,55 +185,53 @@ inline std::uint64_t get_refdef_ptr(ReadFn fn, void* ctx, std::uint64_t base) {
     return is_heap(p) ? p : 0;
 }
 
-// ---- Decrypt-Routinen Build 0x6B0296AE (Vyper) ----
-// Aus offsets_mw4_steam_0x6B0296AE.h, angepasst auf DMA ReadFn.
-// client_info: kein switch, direkte Arithmetik
-// client_base: switch((peb >> 0x1E) & 0xF), 16 cases
-// bone_base: switch((~peb >> 0xC) & 0xF), 16 cases
+// ---- Decrypt via Emulator ----
+// Der Emulator fuehrt die Game-Stubs direkt via DMA aus.
+// Keine decompilierten Routinen noetig — funktioniert mit jedem Build
+// solange die Stub-Adressen stimmen.
+#include "DecryptEmulator.h"
 
 inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
-    const std::uint64_t mb = base;
-    std::uint64_t rax = mb, rbx = mb, rcx = mb, rdx = mb, rdi = mb;
-    rax = rd<std::uint64_t>(fn, ctx, base + 0xE75C8B0);
-    if (!rax) return 0;
-    rcx = peb;
-    rdx = rdi + 0x4B7BA3E5;
-    rcx ^= rdx;
-    rax -= rcx;
-    rcx = 0x6A92536971617EA5ull;
-    rax *= rcx;
-    rcx = 0;
-    rcx = _rotl64(rcx, 0x10);
-    rcx ^= rd<std::uint64_t>(fn, ctx, base + 0xD35966C);
-    rcx = ~rcx;
-    rax *= rd<std::uint64_t>(fn, ctx, rcx + 0x11);
-    rcx = rax;
-    rcx >>= 0x17;
-    rdx = rax;
-    rdx >>= 0x2E;
-    rdx ^= rcx;
-    rcx = 0x2E4FD31E58FDC149ull;
-    rax ^= rcx;
-    rax ^= rdx;
-    rcx = rax;
-    rcx >>= 0x7;
-    rcx ^= rax;
-    rbx = rcx;
-    rbx >>= 0xE;
-    rbx ^= rcx;
-    rcx >>= 0x38;
-    rcx ^= rbx;
-    rbx >>= 0x1C;
-    rbx ^= rcx;
-    return rbx;
+    if (!decrypt_rva::stub_client_info || !decrypt_rva::client_info_enc) return 0;
+    emu::DecryptEmulator e(fn, ctx, base, peb);
+    std::uint64_t enc = rd<std::uint64_t>(fn, ctx, base + decrypt_rva::client_info_enc);
+    if (!enc) return 0;
+    return e.run_decrypt(decrypt_rva::stub_client_info, enc);
 }
 
 inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
 {
-    const std::uint64_t mb = base;
-    std::uint64_t rax = mb, rbx = mb, rcx = mb, rdx = mb, rbp = mb, rdi = mb, rsi = mb;
-    std::uint64_t r8 = mb, r9 = mb, r10 = mb, r11 = mb, r12 = mb, r13 = mb, r14 = mb, r15 = mb;
+    if (!decrypt_rva::stub_client_base || !decrypt_rva::client_base_enc || !client_info) return 0;
+    emu::DecryptEmulator e(fn, ctx, base, peb);
+    std::uint64_t enc = rd<std::uint64_t>(fn, ctx, client_info + decrypt_rva::client_base_enc);
+    if (!enc) return 0;
+    return e.run_decrypt(decrypt_rva::stub_client_base, enc);
+}
+
+inline std::uint64_t decrypt_bone_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+{
+    if (!decrypt_rva::stub_bone_base || !decrypt_rva::bone_enc) return 0;
+    emu::DecryptEmulator e(fn, ctx, base, peb);
+    std::uint64_t enc = rd<std::uint64_t>(fn, ctx, base + decrypt_rva::bone_enc);
+    if (!enc) return 0;
+    return e.run_decrypt(decrypt_rva::stub_bone_base, enc);
+}
+
+inline int probe_client_info_mode(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
+{
+    return is_heap(decrypt_client_info(fn, ctx, base, peb)) ? 0 : -1;
+}
+
+// Alte Decrypt-Routinen entfernt — Emulator ersetzt alles.
+// get_bone_index und decrypt_camera_origin bleiben (keine Decrypt-Stubs).
+static inline void _dummy_old_decrypts_removed() {} // placeholder
+
+#if 0 // --- ENTFERNT: Vyper + OLD decrypt routinen ---
+inline std::uint64_t decrypt_client_base_REMOVED(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
+{
+    std::uint64_t rax = base, rbx = base, rcx = base, rdx = base, rbp = base, rdi = base, rsi = base;
+    std::uint64_t r8 = base, r9 = base, r10 = base, r11 = base, r12 = base, r13 = base, r14 = base, r15 = base;
     rbp = rd<std::uint64_t>(fn, ctx, client_info + 0x27f398);
     if (!rbp) return 0;
     rcx = peb;
@@ -2037,7 +2026,8 @@ inline std::uint64_t decrypt_bone_base_OLD(ReadFn fn, void* ctx, std::uint64_t b
     }
     return 0;
 }
- 
+#endif // ENTFERNT
+
 inline std::uint16_t get_bone_index(ReadFn fn, void* ctx, std::uint64_t base, std::uint32_t bone_index)
 {
     const std::uint64_t mb = base;
