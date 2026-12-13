@@ -13,18 +13,18 @@
 
 namespace cod {
 
-// Build 0x6B0296AE — globals (Vyper offsets)
+// Build 0x6B0296AE — globals (Vyper, Fremdabzug 03.12.2026)
 struct globals {
     inline static constexpr uintptr_t timestamp             = 0x6B0296AE;
-    inline static constexpr uintptr_t ref_def               =  0xC6968B8; // TODO: neu scannen
-    inline static constexpr uintptr_t name_array            =  0xE5E8320; // TODO: neu scannen
-    inline static constexpr uintptr_t camera_base           =  0xC3D1CF0; // TODO: neu scannen
-    inline static constexpr uintptr_t game_mode             = 0x120B8138; // TODO: neu scannen
-    inline static constexpr uintptr_t weapon_definitions    =  0xD18F3CC; // TODO: neu scannen
-    inline static constexpr uintptr_t loot_ptr              =  0xE3C8600; // TODO: neu scannen
-    inline static constexpr uintptr_t distribute            =  0xDFEB838; // TODO: neu scannen
-    inline static constexpr uintptr_t lobby_data            =  0xE0DA8F0; // TODO: neu scannen
-    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // TODO: neu scannen
+    inline static constexpr uintptr_t ref_def               =  0xE7C8828; // Vyper
+    inline static constexpr uintptr_t name_array            =  0xE87E168; // Vyper
+    inline static constexpr uintptr_t camera_base           =  0xE30ADE0; // Vyper
+    inline static constexpr uintptr_t game_mode             =  0xD72B630; // Vyper
+    inline static constexpr uintptr_t weapon_definitions    =         0; // UNBEKANNT (Vyper: ungerade Adresse = Werkzeugfehler)
+    inline static constexpr uintptr_t loot_ptr              =  0xF731B48; // Vyper
+    inline static constexpr uintptr_t distribute            =         0; // UNBEKANNT (nicht in Quelle)
+    inline static constexpr uintptr_t lobby_data            =  0xE0DA8F0; // alter Wert, unverifiziert
+    inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // alter Wert, unverifiziert
 };
 
 // Build 0x6B0296AE — decrypt RVAs (Vyper offsets)
@@ -47,7 +47,7 @@ struct decrypt_rva {
 };
 
 struct camera {
-    inline static constexpr uintptr_t base     = 0xC3D1CF0; // dumper 2 (war 0xE05A8E0)
+    inline static constexpr uintptr_t base     = 0xE30ADE0; // Vyper
     inline static constexpr uintptr_t pos      =     0x20C;
     inline static constexpr uintptr_t pos_enc  =     0x160;
     inline static constexpr uintptr_t pos_key  =     0x16C;
@@ -57,20 +57,24 @@ struct camera {
 };
 
 struct local {
-    inline static constexpr uintptr_t index               =  0x213E08;
-    inline static constexpr uintptr_t index_pos           =    0x470;
-    inline static constexpr uintptr_t visible_client_bits = 0x225FC4;
-    inline static constexpr uintptr_t recoil              =  0x1AC630;
-    inline static constexpr uintptr_t scoreboard          =  0x1F6710;
-    inline static constexpr uintptr_t scoreboard_size     =     0x80;
+    inline static constexpr uintptr_t index               =  0x138EA0; // Vyper
+    inline static constexpr uintptr_t index_pos           =    0x470;  // Vyper
+    inline static constexpr uintptr_t visible_client_bits =  0xA8114;  // Vyper
+    inline static constexpr uintptr_t recoil              =  0x1AC630; // alter Wert, unverifiziert
+    inline static constexpr uintptr_t scoreboard          =  0x11A8A0; // Vyper
+    inline static constexpr uintptr_t scoreboard_size     =     0x80;  // Vyper
 };
 
+// ACHTUNG: Spielerstruktur ist UMGEBAUT in 0x6B0296AE (Vyper-Hinweis).
+// valid/pos/team haben sich um verschiedene Betraege verschoben.
+// Diese Werte sind vom aelteren Build und WAHRSCHEINLICH FALSCH.
+// Brauchen eigenen Abzug oder Vyper-Spielerfelder.
 struct player {
-    inline static constexpr uintptr_t size         = 0x3058;
-    inline static constexpr uintptr_t valid        = 0x2350;
-    inline static constexpr uintptr_t pos          =  0x2068;
+    inline static constexpr uintptr_t size         = 0x3058;  // unverifiziert
+    inline static constexpr uintptr_t valid        = 0x2350;  // unverifiziert (Vyper: -0x129B shift)
+    inline static constexpr uintptr_t pos          =  0x2068; // unverifiziert (Vyper: -0x17B8 shift)
     inline static constexpr uintptr_t pos_data     =   0xF8;
-    inline static constexpr uintptr_t team         =   0x2000;
+    inline static constexpr uintptr_t team         =   0x2000; // unverifiziert (Vyper: -0x1774 shift)
     inline static constexpr uintptr_t stance       = 0x7C1;
     inline static constexpr uintptr_t weapon_index =  0x1D34;
     inline static constexpr uintptr_t weapon_obj   =  0x200;
@@ -99,20 +103,20 @@ struct entity {
 };
 
 struct name_array {
-    inline static constexpr uintptr_t ptr          = 0xE5E8320; // refscan
-    inline static constexpr uintptr_t pos          =    0x3038;
-    inline static constexpr uintptr_t size         =      0xD0;
+    inline static constexpr uintptr_t ptr          = 0xE87E168; // Vyper
+    inline static constexpr uintptr_t pos          =    0x3038; // Vyper
+    inline static constexpr uintptr_t size         =      0xD0; // Vyper
     inline static constexpr uintptr_t entry_name   =      0x10;
     inline static constexpr uintptr_t entry_health =      0x90;
     inline static constexpr uintptr_t entry_alive  =      0x78;
 };
 
 struct loot {
-    inline static constexpr uintptr_t ptr          = 0xF4BC5A8; // refscan
-    inline static constexpr uintptr_t size         =     0x890;
-    inline static constexpr uintptr_t pos          =     0x178;
-    inline static constexpr uintptr_t valid1       =     0x868;
-    inline static constexpr uintptr_t valid2       =     0x878;
+    inline static constexpr uintptr_t ptr          = 0xF731B48; // Vyper
+    inline static constexpr uintptr_t size         =     0x890; // Vyper
+    inline static constexpr uintptr_t pos          =     0x178; // Vyper
+    inline static constexpr uintptr_t valid1       =     0x878; // Vyper (loot_valid1)
+    inline static constexpr uintptr_t valid2       =     0x888; // Vyper (loot_valid2)
     inline static constexpr uintptr_t valid_supply =     0x849;
 };
 

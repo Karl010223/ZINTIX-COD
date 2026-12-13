@@ -73,6 +73,7 @@ inline void get_weapon_name(cod::ReadFn fn, void* ctx, std::uint64_t base,
 	std::uint64_t player_addr, char* out, int out_size)
 {
 	out[0] = '\0';
+	if (!cod::globals::weapon_definitions) return; // UNBEKANNT fuer diesen Build
 	const auto widx = cod::rd<std::uint16_t>(fn, ctx, player_addr + cod::player::weapon_index);
 	if (widx == 0 || widx > 2000) return;
 	const std::uint64_t defs = base + cod::globals::weapon_definitions;
