@@ -58,6 +58,14 @@ namespace esp {
 inline ImU32 col4(const float c[4]) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], c[3])); }
 inline ImU32 col4a(const float c[4], float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], c[3] * a)); }
 
+// globale kamera-position (ueberlebt einzelne fehlgeschlagene reads)
+inline cod::Vec3 g_w2s_camera{};
+
+// w2s wrapper: 3-arg version fuer draw-funktionen die keine cam bekommen
+inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out) {
+	return w2s_cam(ref, g_w2s_camera, world, out);
+}
+
 // vis-check: liest das bit aus visible_client_bits (1 = sichtbar fuer den lokalen spieler)
 inline bool is_visible(cod::ReadFn fn, void* ctx, std::uint64_t client_info, int slot)
 {
@@ -329,11 +337,6 @@ struct EspState {
 
 // Cache fuer stabile Werte (ueberlebt einzelne fehlgeschlagene Reads)
 inline cod::Vec3 g_last_camera{};
-
-// w2s Wrapper: benutzt g_last_camera als origin (fuer draw-funktionen die keine cam bekommen)
-inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out) {
-	return w2s_cam(ref, g_last_camera, world, out);
-}
 inline int g_last_local_index = -1;
 inline int g_last_local_team = 0;
 inline int g_fail_count = 0;
@@ -358,7 +361,7 @@ inline void update_camera(EspState& s)
 		s.camera_yaw = cod::read_camera_angles(s.fn, s.ctx, camPtr).y;
 		// Camera pos auch lesen (fuer Fallback)
 		const auto c = cod::read_camera_pos(s.fn, s.ctx, camPtr);
-		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; }
+		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; g_w2s_camera = c; }
 	}
 
 	// LOKALE SPIELERPOSITION (stabil! Springt nicht wie camera_base)
