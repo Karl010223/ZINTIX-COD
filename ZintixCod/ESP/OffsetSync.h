@@ -21,8 +21,31 @@ static constexpr uint8_t SIGNING_KEY[32] = {
 
 // Worker-URL
 inline char g_profil_url[512] = "https://profil.zintixdma.com/profil";
-inline char g_upload_token[256] = "";
+inline char g_upload_token[256] = "";  // PUT-Token (Schreiben)
+inline char g_read_token[256] = "";    // GET-Token (Lesen)
 inline char g_launcher[16] = "steam";
+
+// Tokens aus zintix_tokens.ini laden (neben der .exe, NICHT im Repo)
+// Format: read_token=abc123\nupload_token=def456
+inline void load_tokens() {
+    FILE* f = fopen("zintix_tokens.ini", "r");
+    if (!f) { printf("[OFFSET] zintix_tokens.ini nicht gefunden — kein Auth\n"); return; }
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        // Zeilenumbruch weg
+        char* nl = strchr(line, '\n'); if (nl) *nl = '\0';
+        nl = strchr(line, '\r'); if (nl) *nl = '\0';
+        if (strncmp(line, "read_token=", 11) == 0)
+            strncpy(g_read_token, line + 11, sizeof(g_read_token) - 1);
+        else if (strncmp(line, "upload_token=", 13) == 0)
+            strncpy(g_upload_token, line + 13, sizeof(g_upload_token) - 1);
+        else if (strncmp(line, "launcher=", 9) == 0)
+            strncpy(g_launcher, line + 9, sizeof(g_launcher) - 1);
+    }
+    fclose(f);
+    printf("[OFFSET] Tokens geladen (read=%s upload=%s)\n",
+        g_read_token[0] ? "ja" : "nein", g_upload_token[0] ? "ja" : "nein");
+}
 
 // Status
 inline bool g_applied = false;
@@ -127,6 +150,15 @@ inline HttpResponse http_get_signed(const char* url) {
     if (!con) { WinHttpCloseHandle(ses); return r; }
     HINTERNET req = WinHttpOpenRequest(con, L"GET", wpath, nullptr, nullptr, nullptr, ssl ? WINHTTP_FLAG_SECURE : 0);
     if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return r; }
+    // Lesetoken mitsenden
+    if (g_read_token[0]) {
+        char hdr[512];
+        snprintf(hdr, sizeof(hdr), "Authorization: Bearer %s", g_read_token);
+        wchar_t whdr[512] = {};
+        MultiByteToWideChar(CP_UTF8, 0, hdr, -1, whdr, 511);
+        WinHttpAddRequestHeaders(req, whdr, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
+    }
+
     if (!WinHttpSendRequest(req, nullptr, 0, nullptr, 0, 0, 0) ||
         !WinHttpReceiveResponse(req, nullptr)) {
         WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return r;
@@ -264,6 +296,7 @@ inline std::string dump_to_profile_json(const dumper::DumpResult& res) {
 // --- Hauptfunktion ---
 
 inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
+    load_tokens();
     dumper::PeInfo pe{};
     if (!dumper::parse_pe(fn, ctx, base, pe) || pe.timestamp == 0) {
         snprintf(g_status, sizeof(g_status), "PE-Header nicht lesbar");
