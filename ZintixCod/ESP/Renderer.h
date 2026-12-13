@@ -679,26 +679,39 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 	draw_fov_circle(dl, s.refdef);
 
 	int drawn = 0;
+	int active_count = 0;
+	int w2s_ok = 0, w2s_fail = 0;
+
+	const cod::Vec3& origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+
+	// DEBUG: origin + axis info oben rechts
+	{
+		char dbg[128];
+		snprintf(dbg, sizeof(dbg), "origin=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)",
+			origin.x, origin.y, origin.z,
+			s.refdef.axis[0].x, s.refdef.axis[0].y, s.refdef.axis[0].z);
+		draw_text_shadow(dl, static_cast<float>(s.refdef.width) - 500.0f, 10.0f, IM_COL32(0, 255, 255, 255), dbg);
+	}
 
 	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
 		const auto& cp = g_players[slot];
 		if (!cp.active) continue;
+		++active_count;
 
 		// farbe
 		const bool is_tm = (cp.team == s.local_team && cp.team != 0);
 		const float* base_col = is_tm ? zx::col_team : (cp.visible ? zx::col_visible : zx::col_hidden);
 		const ImU32 box_col = col4(base_col);
 
-		// box-hoehe: 70 zoll stehend
 		cod::Vec3 head_pos = cp.pos;
 		head_pos.z += 70.0f;
 
-		// W2S aus Cache-Position (kein DMA!)
+		// W2S
 		Vec2i screen_feet{}, screen_head{};
-		// W2S: benutze lokale Spielerposition als Origin (stabil, springt nicht)
-		const cod::Vec3& origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
-		if (!w2s_cam(s.refdef, origin, cp.pos, screen_feet)) continue;
-		if (!w2s_cam(s.refdef, origin, head_pos, screen_head)) continue;
+		bool feet_ok = w2s_cam(s.refdef, origin, cp.pos, screen_feet);
+		bool head_ok = w2s_cam(s.refdef, origin, head_pos, screen_head);
+		if (!feet_ok || !head_ok) { ++w2s_fail; continue; }
+		++w2s_ok;
 
 		const float box_h = screen_feet.y - screen_head.y;
 		if (box_h < 4.0f) continue;
@@ -754,11 +767,11 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		}
 	}
 
-	// debug
+	// debug unten
 	{
-		char buf[64];
-		snprintf(buf, sizeof(buf), "ESP: %d cached, %d drawn", g_player_count, drawn);
-		draw_text_shadow(dl, 10.0f, static_cast<float>(s.refdef.height) - 20.0f, IM_COL32(255, 255, 0, 200), buf);
+		char buf[128];
+		snprintf(buf, sizeof(buf), "active=%d w2s_ok=%d w2s_fail=%d drawn=%d", active_count, w2s_ok, w2s_fail, drawn);
+		draw_text_shadow(dl, 10.0f, static_cast<float>(s.refdef.height) - 20.0f, IM_COL32(255, 255, 0, 255), buf);
 	}
 }
 
