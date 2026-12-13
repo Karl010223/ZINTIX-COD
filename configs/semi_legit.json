@@ -1,0 +1,46 @@
+{
+  "_name": "Semi-Legit (Ranked Safe)",
+  "_description": "Unauffaellige Config: kleiner FOV, hoher Smooth, nur Box-ESP, kein Skeleton",
+
+  "b_aimbot": true,
+  "i_aimkey": 0,
+  "i_aim_fov": 45,
+  "b_draw_fov": false,
+  "i_smooth_mode": 1,
+  "i_aimspeed": 3,
+  "i_smooth": 8,
+  "b_predict": true,
+  "i_rcs": 30,
+  "i_priority": 0,
+  "b_bones": [false, false, true, false],
+  "i_maxdist": 200,
+  "b_vischeck": true,
+  "b_ignore_team": true,
+
+  "b_esp": true,
+  "b_esp_box": true,
+  "b_esp_skel": false,
+  "b_esp_name": false,
+  "b_esp_dist": true,
+  "b_esp_health": true,
+  "b_esp_snap": false,
+  "b_esp_weapon": false,
+  "b_esp_plates": false,
+
+  "b_esp_box_col": [1.0, 1.0, 1.0, 0.6],
+  "b_esp_dist_col": [0.7, 0.7, 0.7, 0.5],
+  "b_esp_health_col": [0.0, 1.0, 0.0, 0.6],
+  "col_visible": [1.0, 0.3, 0.3, 0.7],
+  "col_hidden": [1.0, 1.0, 1.0, 0.4],
+  "col_team": [0.3, 0.6, 1.0, 0.5],
+
+  "i_box_style": 1,
+  "i_espdist": 300,
+  "f_esp_thick": 1.0,
+  "f_skel_thick": 1.0,
+
+  "b_radar": false,
+  "b_world": false,
+  "b_watermark": false,
+  "b_show_fps": false
+}
