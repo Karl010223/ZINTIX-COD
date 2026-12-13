@@ -1,10 +1,9 @@
-// Call of Duty (Warzone) SDK: Offsets fuer Build 0x6B0296AE
-// Globals aktualisiert via Zintix Offset Dumper (pattern-scan + RIP-referenz-scan).
-//
-// ACHTUNG: Die Decrypt-Routinen (decrypt_client_info, decrypt_client_base, decrypt_bone_base)
-// sind noch vom alten Build (0x6A6D4AEF) und funktionieren NICHT mit dem neuen Build.
-// Die Routinen muessen aus IDA/Ghidra oder einem UC-Paste fuer Build 0x6B0296AE aktualisiert werden.
-// Struct-Offsets (player::size, bone::offset etc.) sind ebenfalls noch ungeprueft.
+// Call of Duty (Warzone) SDK: Build 0x6B0296AE (Steam, 22.11.2026)
+// Decrypt: Vyper (ci/cb/bone) — FUNKTIONIEREN
+// Player: Dev-Offsets (size/valid/pos/team) — FUNKTIONIEREN
+// Camera: direkt, nicht verschluesselt (Dev bestaetigt)
+// Health: im name_array Eintrag +0x90, NICHT im Player-Struct (Dev)
+// Bones: base_pos=0x16E78 in clientInfo, Zeitstempel-Gate bei +0xDC (Dev)
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -48,17 +47,13 @@ struct decrypt_rva {
 
 struct camera {
     inline static constexpr uintptr_t base     = 0xE30ADE0; // Vyper
-    inline static constexpr uintptr_t pos      =     0x20C;
-    inline static constexpr uintptr_t pos_enc  =     0x160;
-    inline static constexpr uintptr_t pos_key  =     0x16C;
-    inline static constexpr uintptr_t angles_a =     0x1E8;
-    inline static constexpr uintptr_t angles_b =     0x200;
-    inline static constexpr uintptr_t angles_c =     0x208;
+    inline static constexpr uintptr_t pos      =     0x20C; // Dev: direkt, NICHT verschluesselt
+    inline static constexpr uintptr_t angles   =     0x218; // Dev: vec2 viewAngles direkt hinter pos (0x20C + 0xC)
 };
 
 struct local {
-    inline static constexpr uintptr_t index               =  0x138EA0; // Vyper
-    inline static constexpr uintptr_t index_pos           =    0x470;  // Vyper
+    inline static constexpr uintptr_t index               =  0x138EA0; // Dev: clientInfo+X -> ZEIGER
+    inline static constexpr uintptr_t index_pos           =    0x470;  // Dev: *zeiger + 0x470 -> int localIndex
     inline static constexpr uintptr_t visible_client_bits =  0xA8114;  // Vyper
     inline static constexpr uintptr_t recoil              =  0x1AC630; // alter Wert, unverifiziert
     inline static constexpr uintptr_t scoreboard          =  0x11A8A0; // Vyper
@@ -71,21 +66,24 @@ struct player {
     inline static constexpr uintptr_t pos          =  0x8B0;  // Dev: 8-Byte ZEIGER auf vec3
     inline static constexpr uintptr_t pos_data     =   0xF8;  // Dev: vec3 liegt bei *pos + 0xF8
     inline static constexpr uintptr_t team         =  0x88C;  // Dev: 1 Byte
-    inline static constexpr uintptr_t stance       = 0x7C1;
-    inline static constexpr uintptr_t weapon_index = 0x1D34;
-    inline static constexpr uintptr_t weapon_obj   =  0x200;
-    inline static constexpr uintptr_t usercmd      =  0x308;
-    inline static constexpr uintptr_t health       =  0x600;
+    inline static constexpr uintptr_t stance       =      0;  // Dev: nicht verfuegbar fuer diesen Build
+    inline static constexpr uintptr_t weapon_index =      0;  // Dev: nicht verfuegbar, Struct umgebaut
+    inline static constexpr uintptr_t name_index   = 0x3038;  // Dev: Index in name_array (im Spieler)
 };
 
 struct bone {
-    inline static constexpr uintptr_t base_pos = 0x1EDBE0;
-    inline static constexpr uintptr_t size     =    0x1D8;
-    inline static constexpr uintptr_t offset   =     0xE0;
-    inline static constexpr uintptr_t head     =      0x7;
-    inline static constexpr uintptr_t neck     =      0x6;
-    inline static constexpr uintptr_t chest    =      0x5;
-    inline static constexpr uintptr_t pelvis   =      0x0;
+    inline static constexpr uintptr_t base_pos   = 0x16E78;  // Dev: in clientInfo -> vec3 Grundposition
+    inline static constexpr uintptr_t size        =   0x1D8;  // Dev: Schrittweite je DObj-Eintrag
+    inline static constexpr uintptr_t offset      =    0xE0;  // Dev: Zeiger in Bildpuffer
+    inline static constexpr uintptr_t timestamp   =    0xDC;  // Dev: Bildtakt-Zeitstempel (Frische-Gate)
+    inline static constexpr uintptr_t valid_bits  =    0x48;  // Dev: Bitfeld geschriebener Knochen
+    inline static constexpr uintptr_t helmet      =      0x8; // Dev
+    inline static constexpr uintptr_t head        =      0x7; // Dev
+    inline static constexpr uintptr_t neck        =      0x6; // Dev
+    inline static constexpr uintptr_t chest       =      0x5; // Dev
+    inline static constexpr uintptr_t mid         =      0x4; // Dev
+    inline static constexpr uintptr_t tummy       =      0x3; // Dev
+    inline static constexpr uintptr_t pelvis      =      0x2; // Dev
 };
 
 struct entity {
@@ -99,12 +97,13 @@ struct entity {
 };
 
 struct name_array {
-    inline static constexpr uintptr_t ptr          = 0xE87E168; // Vyper
-    inline static constexpr uintptr_t pos          =    0x3038; // Vyper
-    inline static constexpr uintptr_t size         =      0xD0; // Vyper
-    inline static constexpr uintptr_t entry_name   =      0x10;
-    inline static constexpr uintptr_t entry_health =      0x90;
-    inline static constexpr uintptr_t entry_alive  =      0x78;
+    inline static constexpr uintptr_t ptr          = 0xE87E168; // Vyper (nicht bestaetigt, im Match testen)
+    inline static constexpr uintptr_t pos          =    0x3038; // Dev: Index im Spieler-Struct
+    inline static constexpr uintptr_t size         =      0xD0; // Dev: entry_size
+    inline static constexpr uintptr_t entry_name   =      0x10; // Dev: char[36] Klartext
+    inline static constexpr uintptr_t entry_index  =      0x0C; // Dev: int
+    inline static constexpr uintptr_t entry_health =      0x90; // Dev: int32, Band 0-250
+    inline static constexpr uintptr_t entry_alive  =      0x78; // Dev: int (prestige in alten Dumps)
 };
 
 struct loot {
@@ -2100,24 +2099,38 @@ inline std::uint16_t get_bone_index(ReadFn fn, void* ctx, std::uint64_t base, st
     return static_cast<std::uint16_t>(r14);
 }
 
-// Camera origin: same Key3-style per-float xor as refdef (Usermode DecryptCameraOrigin).
-// Fallback in callers is the raw float3 at camera_pos (+0x1F4).
-inline Vec3 decrypt_camera_origin(ReadFn fn, void* ctx, std::uint64_t camera_base)
+// Camera: DIREKT lesen, NICHT verschluesselt in MW4 (Dev bestaetigt)
+inline Vec3 read_camera_pos(ReadFn fn, void* ctx, std::uint64_t cam_ptr)
 {
-	Vec3 origin{};
-	if (!fn || !camera_base) return origin;
-	std::uint32_t enc[3]{};
-	if (!fn(ctx, camera_base + camera::pos_enc, enc, sizeof(enc)))
-		return origin;
-	const std::uint32_t key = rd<std::uint32_t>(fn, ctx, camera_base + camera::pos_key);
-	float* c = &origin.x;
-	for (int j = 0; j < 3; ++j) {
-		const std::uint32_t t = static_cast<std::uint32_t>(
-			camera_base + camera::pos_enc + 4u * static_cast<std::uint32_t>(j)) ^ key;
-		const std::uint32_t d = enc[j] ^ (t * (t + 2u));
-		std::memcpy(&c[j], &d, sizeof(float));
-	}
-	return origin;
+    Vec3 p{};
+    if (fn && cam_ptr) fn(ctx, cam_ptr + camera::pos, &p, sizeof(p));
+    return p;
+}
+inline Vec2 read_camera_angles(ReadFn fn, void* ctx, std::uint64_t cam_ptr)
+{
+    Vec2 a{};
+    if (fn && cam_ptr) fn(ctx, cam_ptr + camera::angles, &a, sizeof(a));
+    return a;
+}
+
+// Local index: ZWEI Schritte — Zeiger lesen, dann int bei +0x470 (Dev)
+inline int read_local_index(ReadFn fn, void* ctx, std::uint64_t client_info)
+{
+    if (!fn || !client_info) return -1;
+    const auto ptr = rd<std::uint64_t>(fn, ctx, client_info + local::index);
+    if (!is_heap(ptr)) return -1;
+    return rd<std::int32_t>(fn, ctx, ptr + local::index_pos);
+}
+
+// Health: aus name_array Eintrag, NICHT aus Player-Struct (Dev)
+inline int read_player_health(ReadFn fn, void* ctx, std::uint64_t base, int name_idx)
+{
+    if (!fn || !base || name_idx < 0) return 0;
+    const auto na = rd<std::uint64_t>(fn, ctx, base + name_array::ptr);
+    if (!is_heap(na)) return 0;
+    const auto entry = na + static_cast<std::uint64_t>(name_idx) * name_array::size;
+    const int hp = rd<std::int32_t>(fn, ctx, entry + name_array::entry_health);
+    return (hp >= 0 && hp <= 250) ? hp : 0;
 }
 
 } // namespace cod
