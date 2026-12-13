@@ -204,14 +204,14 @@ int main(int, char**)
                 }
             }
 
-            // Spieler lesen — ALLE pro Frame (kein Batching mehr)
-            g_player_count = 0;
-            for (int i = 0; i < 155; ++i) {
-                auto& pl = g_players[i];
+            // Spieler lesen — 40 pro Frame (Kompromiss: ~4 Frames fuer alle = schnell genug)
+            static int cursor = 0;
+            for (int i = 0; i < 40 && cursor < 155; ++i, ++cursor) {
+                auto& pl = g_players[cursor];
                 pl.valid = false;
-                if (i == g_local_idx) continue;
+                if (cursor == g_local_idx) continue;
 
-                auto pa = g_cb + (std::uint64_t)i * cod::player::size;
+                auto pa = g_cb + (std::uint64_t)cursor * cod::player::size;
                 if (!cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::valid)) continue;
 
                 int team = cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::team);
@@ -230,7 +230,11 @@ int main(int, char**)
                 pl.pos = pos;
                 pl.dist = dist;
                 pl.health = 100;
-                ++g_player_count;
+            }
+            if (cursor >= 155) {
+                cursor = 0;
+                g_player_count = 0;
+                for (auto& p : g_players) if (p.valid) ++g_player_count;
             }
 
             if (cod::plausible_pos(g_local_pos) && g_refdef.width > 0) g_esp_valid = true;
