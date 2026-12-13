@@ -53,11 +53,11 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 	const cod::Vec3& forward = ref.axis[0];
 	const cod::Vec3& right   = ref.axis[1];
 
-	// UP = forward x right (BERECHNET, nicht aus Speicher!)
+	// UP = right x forward (CoD = linkshaendiges Koordinatensystem!)
 	const cod::Vec3 up = {
-		forward.y * right.z - forward.z * right.y,
-		forward.z * right.x - forward.x * right.z,
-		forward.x * right.y - forward.y * right.x
+		right.y * forward.z - right.z * forward.y,
+		right.z * forward.x - right.x * forward.z,
+		right.x * forward.y - right.y * forward.x
 	};
 
 	const cod::Vec3 d = {
