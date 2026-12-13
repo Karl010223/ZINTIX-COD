@@ -45,30 +45,21 @@ inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
 	return true;
 }
 
-// W2S: axis[0] = forward. RIGHT und UP werden aus forward berechnet.
-// axis[1] und axis[2] sind unzuverlaessig (falsches Padding oder Reihenfolge).
+// Standard-CoD W2S: alle 3 Achsen direkt aus RefDef, Origin separat.
+// axis[0]=forward, axis[1]=right, axis[2]=up (Standard-Layout).
+// Kann per axis_mode umgeschaltet werden falls Reihenfolge anders ist.
+inline int g_axis_mode = 0; // 0=Standard(fwd,right,up), 1=axis swap test
+
 inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
 {
-	const cod::Vec3& forward = ref.axis[0];
+	const cod::Vec3& a0 = ref.axis[0];
+	const cod::Vec3& a1 = ref.axis[1];
+	const cod::Vec3& a2 = ref.axis[2];
 
-	// RIGHT = forward x world_up (world_up = 0,0,1)
-	// Ergibt einen Vektor senkrecht zu forward in der horizontalen Ebene
-	cod::Vec3 right = {
-		forward.y * 1.0f - forward.z * 0.0f,  // fy*1 - fz*0 = fy
-		forward.z * 0.0f - forward.x * 1.0f,  // fz*0 - fx*1 = -fx
-		forward.x * 0.0f - forward.y * 0.0f   // fx*0 - fy*0 = 0
-	};
-	// Normalisieren
-	float rlen = std::sqrt(right.x*right.x + right.y*right.y + right.z*right.z);
-	if (rlen < 0.001f) return false;
-	right.x /= rlen; right.y /= rlen; right.z /= rlen;
-
-	// UP = right x forward
-	const cod::Vec3 up = {
-		right.y * forward.z - right.z * forward.y,
-		right.z * forward.x - right.x * forward.z,
-		right.x * forward.y - right.y * forward.x
-	};
+	// Standard: axis[0]=fwd, axis[1]=right, axis[2]=up
+	const cod::Vec3* forward = &a0;
+	const cod::Vec3* right   = &a1;
+	const cod::Vec3* up      = &a2;
 
 	const cod::Vec3 d = {
 		world.x - cam.x,
@@ -76,11 +67,11 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 		world.z - cam.z
 	};
 
-	const float dot_fwd = d.x * forward.x + d.y * forward.y + d.z * forward.z;
+	const float dot_fwd = d.x * forward->x + d.y * forward->y + d.z * forward->z;
 	if (dot_fwd < 0.1f) return false;
 
-	const float dot_right = d.x * right.x + d.y * right.y + d.z * right.z;
-	const float dot_up    = d.x * up.x    + d.y * up.y    + d.z * up.z;
+	const float dot_right = d.x * right->x + d.y * right->y + d.z * right->z;
+	const float dot_up    = d.x * up->x    + d.y * up->y    + d.z * up->z;
 
 	const float cx = static_cast<float>(ref.width)  * 0.5f;
 	const float cy = static_cast<float>(ref.height) * 0.5f;
@@ -88,7 +79,6 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 	out.x = cx + dot_right * (cx / (ref.fov.x * dot_fwd));
 	out.y = cy - dot_up    * (cy / (ref.fov.y * dot_fwd));
 
-	// screen bounds check: ausserhalb = nicht zeichnen
 	if (out.x < -500 || out.x > ref.width + 500 || out.y < -500 || out.y > ref.height + 500)
 		return false;
 

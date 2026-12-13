@@ -159,8 +159,9 @@ struct Key3 { std::int32_t ref0, ref1, ref2; };
 struct RefDef {
     std::int32_t x, y, width, height; // 0x00: 16 bytes
     Vec2 fov;                          // 0x10: 8 bytes (tanHalfFov)
-    char pad[24];                      // 0x18: 24 bytes padding
-    Vec3 axis[3];                      // 0x30: forward, right, up (je 12 bytes)
+    Vec3 viewOrg;                      // 0x18: 12 bytes — viewOrigin (evtl. Kamera-Position)
+    Vec3 viewOrg2;                     // 0x24: 12 bytes — zweiter viewOrg oder padding
+    Vec3 axis[3];                      // 0x30: viewaxis[0..2] (je 12 bytes)
 };
 
 using ReadFn = bool(*)(void* ctx, std::uint64_t addr, void* dst, std::size_t size);
