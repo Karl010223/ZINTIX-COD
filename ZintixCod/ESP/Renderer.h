@@ -295,6 +295,36 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 	dl->AddCircleFilled(ImVec2(radar_x + rx, radar_y + ry), vis ? 4.0f : 3.0f, col);
 }
 
+// --- Player-Cache: Double-Buffer (ESP schreibt A, Render liest B, dann swap) ---
+
+struct CachedPlayer {
+	bool          active = false;
+	int           team = 0;
+	cod::Vec3     pos{};
+	float         dist = 0;
+	int           health = 100;
+	char          name[37] = {};
+	bool          visible = false;
+};
+
+inline CachedPlayer g_players_buf[2][cod::kMaxSlots]{};
+inline int g_player_count_buf[2] = {};
+inline int g_write_idx = 0;
+inline int g_read_idx = 1;
+inline std::mutex g_swap_mutex;
+inline DWORD g_last_player_update = 0;
+
+inline CachedPlayer* g_players = g_players_buf[1];
+inline int g_player_count = 0;
+
+inline void swap_player_buffers() {
+	std::lock_guard<std::mutex> lock(g_swap_mutex);
+	g_read_idx = g_write_idx;
+	g_write_idx = 1 - g_write_idx;
+	g_players = g_players_buf[g_read_idx];
+	g_player_count = g_player_count_buf[g_read_idx];
+}
+
 // --- state (muss vor render-funktionen stehen) ---
 
 struct EspState {
