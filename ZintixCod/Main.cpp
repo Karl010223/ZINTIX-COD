@@ -26,6 +26,7 @@
 #include "SDK/Entities.h"
 #include "ESP/EspMath.h"
 #include "ESP/Renderer.h"
+#include "Input/MakcuSimple.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -288,12 +289,21 @@ static void do_aimbot(const FrameSnap& snap)
     dy *= scale;
 
     if (std::fabs(dx) > 0.1f || std::fabs(dy) > 0.1f) {
-        INPUT inp{};
-        inp.type = INPUT_MOUSE;
-        inp.mi.dx = (LONG)dx;
-        inp.mi.dy = (LONG)dy;
-        inp.mi.dwFlags = MOUSEEVENTF_MOVE;
-        SendInput(1, &inp, sizeof(INPUT));
+        if (makcu::g_connected) {
+            // Makcu Controller-FW: Pixel-Delta in Zaehler umrechnen + senden
+            float strength = (float)zx::i_aimspeed * 0.02f; // aim speed als strength
+            int cx_m, cy_m;
+            makcu::pixel_to_counts(dx, dy, strength, cx_m, cy_m);
+            if (cx_m != 0 || cy_m != 0) makcu::move(cx_m, cy_m);
+        } else {
+            // Fallback: SendInput (nur wenn Maus auf gleichem PC)
+            INPUT inp{};
+            inp.type = INPUT_MOUSE;
+            inp.mi.dx = (LONG)dx;
+            inp.mi.dy = (LONG)dy;
+            inp.mi.dwFlags = MOUSEEVENTF_MOVE;
+            SendInput(1, &inp, sizeof(INPUT));
+        }
     }
 }
 
@@ -333,6 +343,16 @@ int main(int, char**)
     g_peb = pi.win.vaPEB;
     printf("[DMA] OK pid=%lu base=0x%llX\n", g_pid, (unsigned long long)g_base);
     zx::i_dma_state = 2;
+
+    // Makcu Controller-FW verbinden (Auto-detect COM-Port)
+    printf("[MAKCU] Suche Controller...\n");
+    if (makcu::connect()) {
+        zx::i_aimdev_state = 2; // connected
+        printf("[MAKCU] Aimbot -> Controller (km.move)\n");
+    } else {
+        printf("[MAKCU] Nicht gefunden: %s — Aimbot nutzt SendInput\n", makcu::g_error);
+        zx::i_aimdev_state = 0;
+    }
 
     WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleW(nullptr); wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -483,6 +503,7 @@ done:
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     if (g_rtv) g_rtv->Release(); if (g_swap) g_swap->Release();
     if (g_ctx) g_ctx->Release(); if (g_dev) g_dev->Release();
+    makcu::disconnect();
     if (g_vmm) VMMDLL_Close(g_vmm);
     return 0;
 }
