@@ -163,6 +163,77 @@ int main(int argc, char** argv)
 		DumpPlayers(ctx, base, ci, cb2, cod::plausible_pos(cam) ? cam : raw, tracker);
 		Sleep(1000);
 	}
+	// --- Player-Struct-Scanner: findet pos/team/valid/health Offsets ---
+	{
+		const auto ci = cod::decrypt_client_info(ReadMem, &ctx, base, peb);
+		const auto cb = ci && cod::is_heap(ci) ? cod::decrypt_client_base(ReadMem, &ctx, base, peb, ci) : 0;
+		if (cod::is_heap(cb)) {
+			Log("\n--- Player-Struct Offset Scanner (client_base=0x%llX, size=0x%X) ---",
+				(unsigned long long)cb, cod::player::size);
+			constexpr uint32_t ps = cod::player::size ? cod::player::size : 0x2EE0;
+			// Lese 10 Slots komplett
+			std::vector<std::vector<uint8_t>> slots;
+			for (int s = 0; s < 155; s++) {
+				std::vector<uint8_t> buf(ps, 0);
+				ReadMem(&ctx, cb + (uint64_t)s * ps, buf.data(), ps);
+				bool has_data = false;
+				for (uint32_t i = 0; i < ps && i < 0x200; i += 8)
+					if (*(uint64_t*)&buf[i] != 0) { has_data = true; break; }
+				if (has_data) slots.push_back(std::move(buf));
+			}
+			Log("[SCAN] %zu Slots mit Daten", slots.size());
+
+			if (slots.size() >= 5) {
+				struct Cnt { int pos, team, valid, hp; };
+				std::map<uint32_t, Cnt> counts;
+				for (auto& buf : slots) {
+					for (uint32_t off = 0; off + 12 < ps; off += 4) {
+						auto& c = counts[off];
+						float fx = *(float*)&buf[off], fy = *(float*)&buf[off+4], fz = *(float*)&buf[off+8];
+						if (fx > -20000 && fx < 20000 && fy > -20000 && fy < 20000 &&
+							fz > -2000 && fz < 2000 && (fx != 0 || fy != 0) &&
+							fx == fx && fy == fy && fz == fz) c.pos++;
+						int32_t iv = *(int32_t*)&buf[off];
+						if (iv >= 1 && iv <= 200) c.team++;
+						if (iv >= 0 && iv <= 127) c.hp++;
+						if (buf[off] == 1 && buf[off+1] == 0 && buf[off+2] == 0 && buf[off+3] == 0) c.valid++;
+					}
+				}
+				int n = (int)slots.size(), min_h = n / 3;
+				// Best pos
+				uint32_t best_pos = 0; int best_pos_n = 0;
+				uint32_t best_team = 0; int best_team_n = 0;
+				uint32_t best_valid = 0; int best_valid_n = 0;
+				uint32_t best_hp = 0; int best_hp_n = 0;
+				for (auto& [off, c] : counts) {
+					if (c.pos > best_pos_n && c.pos >= min_h) { best_pos = off; best_pos_n = c.pos; }
+					if (c.team > best_team_n && c.team >= min_h && c.team < n) { best_team = off; best_team_n = c.team; }
+					if (c.valid > best_valid_n && c.valid >= min_h) { best_valid = off; best_valid_n = c.valid; }
+					if (c.hp > best_hp_n && c.hp >= min_h && c.hp < n) { best_hp = off; best_hp_n = c.hp; }
+				}
+				Log("\n=== BESTE PLAYER-STRUCT OFFSETS ===");
+				Log("player::pos    = 0x%04X  (%d/%d)", best_pos, best_pos_n, n);
+				Log("player::team   = 0x%04X  (%d/%d)", best_team, best_team_n, n);
+				Log("player::valid  = 0x%04X  (%d/%d)", best_valid, best_valid_n, n);
+				Log("player::health = 0x%04X  (%d/%d)", best_hp, best_hp_n, n);
+
+				// Top 10 pos Kandidaten
+				Log("\n--- Top pos Kandidaten ---");
+				std::vector<std::pair<int, uint32_t>> pos_sorted;
+				for (auto& [off, c] : counts) if (c.pos >= min_h) pos_sorted.push_back({c.pos, off});
+				std::sort(pos_sorted.begin(), pos_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
+				for (int i = 0; i < 10 && i < (int)pos_sorted.size(); i++) {
+					uint32_t o = pos_sorted[i].second;
+					// Zeige Beispielwerte vom ersten Slot
+					float ex = *(float*)&slots[0][o], ey = *(float*)&slots[0][o+4], ez = *(float*)&slots[0][o+8];
+					Log("  0x%04X  (%d/%d)  beispiel=(%.1f, %.1f, %.1f)", o, pos_sorted[i].first, n, ex, ey, ez);
+				}
+			}
+		} else {
+			Log("[SCAN] client_base ungueltig, Scanner uebersprungen");
+		}
+	}
+
 	Log("Fertig. Bitte cod-probe.log schicken.");
 	VMMDLL_Close(ctx.h);
 	if (g_log) { fclose(g_log); g_log = nullptr; }
