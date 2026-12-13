@@ -1,5 +1,4 @@
-// Zintix COD: Einfachster ESP — alles in einem Thread, kein Multithreading.
-// Langsam aber FUNKTIONIERT. Optimierung kommt spaeter.
+// Zintix COD: ESP mit DMA-Thread (Rendering blockiert nicht).
 #include <Windows.h>
 #include <dwmapi.h>
 #include <d3d11.h>
@@ -8,6 +7,8 @@
 #include <cstring>
 #include <cmath>
 #include <string>
+#include <thread>
+#include <atomic>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -37,6 +38,7 @@ static IDXGISwapChain* g_swap = nullptr;
 static ID3D11RenderTargetView* g_rtv = nullptr;
 static bool g_menu = true;
 static int g_screen_w = 1920, g_screen_h = 1080;
+static std::atomic<bool> g_running{true};
 
 // DMA read
 static bool dma_read(void* c, std::uint64_t addr, void* dst, std::size_t size)
@@ -47,19 +49,120 @@ static bool dma_read(void* c, std::uint64_t addr, void* dst, std::size_t size)
     return VMMDLL_MemReadEx(g_vmm, g_pid, addr, (PBYTE)dst, (DWORD)size, &n, VMMDLL_FLAG_NOCACHE) && n == size;
 }
 
-// Cached player data
+// ===== Double-Buffer: DMA schreibt in back, Render liest front =====
 struct PlayerData {
-    bool valid; int team; cod::Vec3 pos; float dist; char name[37]; int health;
+    bool valid; int team; cod::Vec3 pos; float dist; int health;
 };
-static PlayerData g_players[155]{};
-static int g_player_count = 0;
 
-// Cached state
-static std::uint64_t g_ci = 0, g_cb = 0;
-static cod::RefDef g_refdef{};
-static cod::Vec3 g_local_pos{};
-static int g_local_idx = -1, g_local_team = 0;
-static bool g_esp_valid = false;
+struct EspSnapshot {
+    PlayerData players[155];
+    int player_count;
+    cod::RefDef refdef;
+    cod::Vec3 cam_pos;
+    int local_idx, local_team;
+    bool valid;
+};
+
+static EspSnapshot g_snap[2]{}; // double buffer
+static std::atomic<int> g_front{0};  // render liest g_snap[g_front]
+
+// ===== DMA THREAD =====
+static void dma_thread_fn()
+{
+    printf("[DMA-Thread] Gestartet\n");
+    std::uint64_t ci = 0, cb = 0;
+    DWORD last_decrypt = 0;
+
+    while (g_running) {
+        int back = 1 - g_front.load(std::memory_order_acquire);
+        auto& snap = g_snap[back];
+        snap.valid = false;
+
+        DWORD now = GetTickCount();
+
+        // Decrypt (alle 500ms)
+        if (now - last_decrypt > 500 || !ci) {
+            ci = cod::decrypt_client_info(dma_read, nullptr, g_base, g_peb);
+            if (cod::is_heap(ci)) {
+                cb = cod::decrypt_client_base(dma_read, nullptr, g_base, g_peb, ci);
+                last_decrypt = now;
+            }
+        }
+
+        if (!cod::is_heap(ci) || !cod::is_heap(cb)) {
+            Sleep(10);
+            continue;
+        }
+
+        // RefDef
+        auto rp = cod::get_refdef_ptr(dma_read, nullptr, g_base);
+        if (cod::is_heap(rp)) {
+            auto rd = cod::rd<cod::RefDef>(dma_read, nullptr, rp);
+            if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
+        }
+
+        // Camera
+        snap.cam_pos = {};
+        auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
+        if (camBase != 0 && cod::is_heap(camBase)) {
+            auto cam = cod::rd<cod::Vec3>(dma_read, nullptr, camBase + cod::camera::pos);
+            if (cod::plausible_pos(cam)) snap.cam_pos = cam;
+        }
+
+        // Local index + team
+        snap.local_idx = cod::read_local_index(dma_read, nullptr, ci);
+        snap.local_team = 0;
+        if (snap.local_idx >= 0 && snap.local_idx < 155) {
+            auto lp = cb + (std::uint64_t)snap.local_idx * cod::player::size;
+            snap.local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
+
+            // Camera fallback
+            if (!cod::plausible_pos(snap.cam_pos)) {
+                auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
+                if (cod::is_heap(pp)) {
+                    auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
+                    if (cod::plausible_pos(pos)) { pos.z += 60.0f; snap.cam_pos = pos; }
+                }
+            }
+        }
+
+        // Alle Spieler lesen
+        snap.player_count = 0;
+        for (int i = 0; i < 155; ++i) {
+            auto& pl = snap.players[i];
+            pl.valid = false;
+            if (i == snap.local_idx) continue;
+
+            auto pa = cb + (std::uint64_t)i * cod::player::size;
+            if (!cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::valid)) continue;
+
+            int team = cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::team);
+            if (team == snap.local_team && team != 0 && zx::b_ignore_team) continue;
+
+            auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, pa + cod::player::pos);
+            if (!cod::is_heap(pp)) continue;
+            auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
+            if (!cod::plausible_pos(pos)) continue;
+
+            float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, pos) : 0;
+            if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
+
+            pl.valid = true;
+            pl.team = team;
+            pl.pos = pos;
+            pl.dist = dist;
+            pl.health = 100;
+            ++snap.player_count;
+        }
+
+        if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
+
+        // Swap: render sieht jetzt den neuen Snapshot
+        g_front.store(back, std::memory_order_release);
+        // kein Sleep — sofort naechsten Scan starten
+    }
+    printf("[DMA-Thread] Beendet\n");
+}
 
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -73,7 +176,7 @@ int main(int, char**)
 {
     AllocConsole();
     FILE* f = nullptr; freopen_s(&f, "CONOUT$", "w", stdout);
-    printf("=== ZINTIX COD (Simple Mode) ===\n");
+    printf("=== ZINTIX COD ===\n");
 
     zx::i_dma_state = 0;
     zx::i_aimdev_state = 0;
@@ -81,11 +184,10 @@ int main(int, char**)
     // Monitor
     g_screen_w = GetSystemMetrics(SM_CXSCREEN);
     g_screen_h = GetSystemMetrics(SM_CYSCREEN);
-    // Zweiter Monitor wenn vorhanden
     int sx = 0, sy = 0;
     if (GetSystemMetrics(SM_CMONITORS) > 1) {
-        sx = g_screen_w; // rechts vom primaeren
-        g_screen_w = 1920; g_screen_h = 1080; // annehmen
+        sx = g_screen_w;
+        g_screen_w = 1920; g_screen_h = 1080;
     }
     printf("[MONITOR] Overlay: %dx%d at (%d,%d)\n", g_screen_w, g_screen_h, sx, sy);
 
@@ -139,8 +241,10 @@ int main(int, char**)
     esp::g_overlay_h = g_screen_h;
     printf("[READY] INSERT = Menu | Overlay=%dx%d\n", g_screen_w, g_screen_h);
 
-    // === MAIN LOOP — alles in einem Thread ===
-    DWORD last_decrypt = 0;
+    // DMA-Thread starten
+    std::thread dma_thr(dma_thread_fn);
+
+    // ===== RENDER LOOP (kein DMA hier!) =====
     MSG msg{};
     while (true) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -148,7 +252,6 @@ int main(int, char**)
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
 
-        // Menu toggle
         if (GetAsyncKeyState(zx::key_menu) & 1) {
             g_menu = !g_menu;
             LONG ex = GetWindowLongW(g_hwnd, GWL_EXSTYLE);
@@ -161,86 +264,7 @@ int main(int, char**)
         }
         ImGui::GetIO().MouseDrawCursor = g_menu;
 
-        // ===== DMA READS (alles hier, kein Threading) =====
-        DWORD now = GetTickCount();
-        g_esp_valid = false;
-
-        // Decrypt (alle 500ms — schneller = frischere Daten)
-        if (now - last_decrypt > 500 || !g_ci) {
-            g_ci = cod::decrypt_client_info(dma_read, nullptr, g_base, g_peb);
-            if (cod::is_heap(g_ci)) {
-                g_cb = cod::decrypt_client_base(dma_read, nullptr, g_base, g_peb, g_ci);
-                last_decrypt = now;
-            }
-        }
-
-        if (cod::is_heap(g_ci) && cod::is_heap(g_cb)) {
-            // RefDef
-            auto rp = cod::get_refdef_ptr(dma_read, nullptr, g_base);
-            if (cod::is_heap(rp)) {
-                auto rd = cod::rd<cod::RefDef>(dma_read, nullptr, rp);
-                if (rd.width > 0 && rd.height > 0) g_refdef = rd;
-            }
-
-            // Camera: camera_base + camera_pos (Dev-Doku, unverschluesselt, 2 Schritte)
-            auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
-            if (camBase != 0 && cod::is_heap(camBase)) {
-                auto cam = cod::rd<cod::Vec3>(dma_read, nullptr, camBase + cod::camera::pos);
-                if (cod::plausible_pos(cam)) g_local_pos = cam;
-            }
-
-            // Fallback: lokaler Spieler als Origin wenn Camera leer
-            g_local_idx = cod::read_local_index(dma_read, nullptr, g_ci);
-            if (g_local_idx >= 0 && g_local_idx < 155) {
-                auto lp = g_cb + (std::uint64_t)g_local_idx * cod::player::size;
-                g_local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
-
-                if (!cod::plausible_pos(g_local_pos)) {
-                    auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
-                    if (cod::is_heap(pp)) {
-                        auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
-                        if (cod::plausible_pos(pos)) { pos.z += 60.0f; g_local_pos = pos; }
-                    }
-                }
-            }
-
-            // Spieler lesen — 40 pro Frame (Kompromiss: ~4 Frames fuer alle = schnell genug)
-            static int cursor = 0;
-            for (int i = 0; i < 40 && cursor < 155; ++i, ++cursor) {
-                auto& pl = g_players[cursor];
-                pl.valid = false;
-                if (cursor == g_local_idx) continue;
-
-                auto pa = g_cb + (std::uint64_t)cursor * cod::player::size;
-                if (!cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::valid)) continue;
-
-                int team = cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::team);
-                if (team == g_local_team && team != 0 && zx::b_ignore_team) continue;
-
-                auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, pa + cod::player::pos);
-                if (!cod::is_heap(pp)) continue;
-                auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
-                if (!cod::plausible_pos(pos)) continue;
-
-                float dist = cod::plausible_pos(g_local_pos) ? cod::dist_m(g_local_pos, pos) : 0;
-                if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
-
-                pl.valid = true;
-                pl.team = team;
-                pl.pos = pos;
-                pl.dist = dist;
-                pl.health = 100;
-            }
-            if (cursor >= 155) {
-                cursor = 0;
-                g_player_count = 0;
-                for (auto& p : g_players) if (p.valid) ++g_player_count;
-            }
-
-            if (cod::plausible_pos(g_local_pos) && g_refdef.width > 0) g_esp_valid = true;
-        }
-
-        // ===== RENDER =====
+        // ===== RENDER (liest nur vom Snapshot, kein DMA) =====
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
@@ -252,55 +276,49 @@ int main(int, char**)
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        // Status (kompakt)
+        // Snapshot lesen (lock-free)
+        const auto& snap = g_snap[g_front.load(std::memory_order_acquire)];
+
         char st[128];
-        snprintf(st, sizeof(st), "ZINTIX | %d players", g_player_count);
+        snprintf(st, sizeof(st), "ZINTIX | %d players", snap.player_count);
         dl->AddText(ImVec2(11, 11), IM_COL32(0, 0, 0, 180), st);
         dl->AddText(ImVec2(10, 10), IM_COL32(47, 155, 255, 220), st);
 
-        // ESP zeichnen
-        if (g_esp_valid) {
-            const cod::Vec3& origin = g_local_pos; // Camera-Position (oder Spieler+60 Fallback)
+        if (snap.valid) {
+            const cod::Vec3& origin = snap.cam_pos;
             int drawn = 0;
 
             for (int i = 0; i < 155; ++i) {
-                auto& pl = g_players[i];
+                const auto& pl = snap.players[i];
                 if (!pl.valid) continue;
 
                 cod::Vec3 head = pl.pos; head.z += 70.0f;
 
                 esp::Vec2i sf{}, sh{};
-                if (!esp::w2s_cam(g_refdef, origin, pl.pos, sf)) continue;
-                if (!esp::w2s_cam(g_refdef, origin, head, sh)) continue;
+                if (!esp::w2s_cam(snap.refdef, origin, pl.pos, sf)) continue;
+                if (!esp::w2s_cam(snap.refdef, origin, head, sh)) continue;
 
                 float bh = sf.y - sh.y;
                 if (bh < 0) { bh = -bh; esp::Vec2i t = sf; sf = sh; sh = t; }
 
-                ImU32 col = IM_COL32(255, 50, 50, 255); // rot = feind
-                if (pl.team == g_local_team && pl.team != 0)
-                    col = IM_COL32(50, 255, 100, 255); // gruen = team
+                ImU32 col = IM_COL32(255, 50, 50, 255);
+                if (pl.team == snap.local_team && pl.team != 0)
+                    col = IM_COL32(50, 255, 100, 255);
 
-                // Punkt IMMER
                 dl->AddCircleFilled(ImVec2(sf.x, sf.y), 4.0f, col);
 
-                // Distanz
                 char db[16]; snprintf(db, sizeof(db), "%.0fm", pl.dist);
                 dl->AddText(ImVec2(sf.x + 6, sf.y - 6), IM_COL32(220, 220, 220, 220), db);
 
-                // Box wenn nah genug
                 if (bh >= 2.0f) {
                     float bw = bh * 0.42f;
                     dl->AddRect(ImVec2(sh.x - bw/2, sh.y), ImVec2(sh.x + bw/2, sf.y), col, 0, 0, 1.5f);
                 }
                 ++drawn;
             }
-
-            snprintf(st, sizeof(st), "drawn=%d", drawn);
-            dl->AddText(ImVec2(10, (float)g_screen_h - 20), IM_COL32(255, 255, 0, 255), st);
         }
 
         ImGui::End();
-
         if (g_menu) zx::Render();
 
         ImGui::Render();
@@ -308,14 +326,17 @@ int main(int, char**)
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_ctx->ClearRenderTargetView(g_rtv, clr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swap->Present(0, 0); // kein VSync — maximale FPS
+        g_swap->Present(1, 0); // VSync an = smooth
 
         // Topmost halten
         static DWORD lt = 0;
+        DWORD now = GetTickCount();
         if (now - lt > 2000) { lt = now; SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE); }
     }
 
 done:
+    g_running = false;
+    if (dma_thr.joinable()) dma_thr.join();
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     if (g_rtv) g_rtv->Release(); if (g_swap) g_swap->Release();
     if (g_ctx) g_ctx->Release(); if (g_dev) g_dev->Release();
