@@ -15,32 +15,32 @@ namespace cod {
 // ============================================================
 
 struct globals {
-    inline static constexpr uintptr_t timestamp             = 0;
-    inline static constexpr uintptr_t ref_def               = 0;
-    inline static constexpr uintptr_t name_array            = 0;
-    inline static constexpr uintptr_t camera_base           = 0;
-    inline static constexpr uintptr_t game_mode             = 0;
-    inline static constexpr uintptr_t weapon_definitions    = 0;
-    inline static constexpr uintptr_t loot_ptr              = 0;
-    inline static constexpr uintptr_t distribute            = 0;
-    inline static constexpr uintptr_t lobby_data            = 0;
-    inline static constexpr uintptr_t ms_compassSystemArray = 0;
+    inline static constexpr uintptr_t timestamp             = 0x6B0296AE;
+    inline static constexpr uintptr_t ref_def               =  0xC6968B8; // Dumper
+    inline static constexpr uintptr_t name_array            =         0; // nicht gefunden
+    inline static constexpr uintptr_t camera_base           =  0xC3D1CF0; // Dumper
+    inline static constexpr uintptr_t game_mode             = 0x120B8138; // Dumper
+    inline static constexpr uintptr_t weapon_definitions    =  0xC69DAA4; // Dumper
+    inline static constexpr uintptr_t loot_ptr              =  0xE3C8600; // Dumper
+    inline static constexpr uintptr_t distribute            =  0xDFEB838; // Dumper
+    inline static constexpr uintptr_t lobby_data            =  0xD72C198; // Dumper
+    inline static constexpr uintptr_t ms_compassSystemArray =         0; // nicht gefunden
 };
 
 struct decrypt_rva {
-    inline static constexpr uintptr_t client_info_enc  = 0;
-    inline static constexpr uintptr_t client_info_key  = 0;
-    inline static constexpr uintptr_t client_base_enc  = 0;
-    inline static constexpr uintptr_t client_base_key  = 0;
-    inline static constexpr uintptr_t bone_enc         = 0;
-    inline static constexpr uintptr_t bone_key         = 0;
-    inline static constexpr uintptr_t stub_client_info = 0;
-    inline static constexpr uintptr_t stub_client_base = 0;
-    inline static constexpr uintptr_t stub_bone_base   = 0;
+    inline static constexpr uintptr_t client_info_enc  = 0x11DC50F8; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t client_info_key  =         0;
+    inline static constexpr uintptr_t client_base_enc  = 0x11DC5140; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t client_base_key  =         0;
+    inline static constexpr uintptr_t bone_enc         = 0x11DC50F8; // gleich wie ci, prufen
+    inline static constexpr uintptr_t bone_key         =         0;
+    inline static constexpr uintptr_t stub_client_info =  0x94F6940; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t stub_client_base =  0x94F7730; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t stub_bone_base   =  0x94F6940; // gleich wie ci, prufen
 };
 
 struct camera {
-    inline static constexpr uintptr_t base     = 0;
+    inline static constexpr uintptr_t base     = 0xC3D1CF0; // = globals::camera_base
     inline static constexpr uintptr_t pos      = 0x20C;
     inline static constexpr uintptr_t pos_enc  = 0x160;
     inline static constexpr uintptr_t pos_key  = 0x16C;
@@ -59,16 +59,16 @@ struct local {
 };
 
 struct player {
-    inline static constexpr uintptr_t size         = 0;
-    inline static constexpr uintptr_t valid        = 0;
-    inline static constexpr uintptr_t pos          = 0;
-    inline static constexpr uintptr_t pos_data     = 0xF8;
-    inline static constexpr uintptr_t team         = 0;
-    inline static constexpr uintptr_t stance       = 0;
-    inline static constexpr uintptr_t weapon_index = 0;
-    inline static constexpr uintptr_t weapon_obj   = 0;
-    inline static constexpr uintptr_t usercmd      = 0;
-    inline static constexpr uintptr_t health       = 0;
+    inline static constexpr uintptr_t size         = 0x2EE0; // Dumper: 7109 refs
+    inline static constexpr uintptr_t valid        =      0; // Probe: nicht gefunden
+    inline static constexpr uintptr_t pos          =  0x358; // Probe: 30/64 slots
+    inline static constexpr uintptr_t pos_data     =   0xF8;
+    inline static constexpr uintptr_t team         =      0; // Probe: nicht gefunden
+    inline static constexpr uintptr_t stance       =      0;
+    inline static constexpr uintptr_t weapon_index =      0;
+    inline static constexpr uintptr_t weapon_obj   =      0;
+    inline static constexpr uintptr_t usercmd      =      0;
+    inline static constexpr uintptr_t health       =  0x52C; // Probe: 58/64 slots
 };
 
 struct bone {
@@ -83,7 +83,7 @@ struct bone {
 
 struct entity {
     inline static constexpr uintptr_t predictedPlayerEntity = 0;
-    inline static constexpr uintptr_t size                  = 0;
+    inline static constexpr uintptr_t size                  = 0x7D0; // Dumper: 11234 refs
     inline static constexpr uintptr_t nextState_number      = 0x1D8;
     inline static constexpr uintptr_t nextState_eType       = 0x1E0;
     inline static constexpr uintptr_t local_pos             = 0x1FC;
