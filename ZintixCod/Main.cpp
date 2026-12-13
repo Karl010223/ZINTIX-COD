@@ -342,33 +342,40 @@ int main(int, char**)
     //   - Spieler: jeden Zyklus (~1000 reads, langsam aber noetig)
     // Sleep(10) = max 100Hz fuer Camera-Updates
     std::thread esp_thread([] {
-        printf("[ESP-THREAD] Gestartet\n");
+        printf("[ESP-THREAD] Gestartet (Batch=%d)\n", esp::BATCH_SIZE);
         while (g_running) {
             if (zx::i_dma_state == 2 && g_base && g_peb) {
                 init_esp();
-                esp::update_decrypt(g_state);  // langsam, nur alle 2s
-                esp::update_camera(g_state);   // schnell, jeden Zyklus
-                esp::update_players(g_state);  // spieler-cache updaten (double-buffer)
 
-                // State-Kopie fuer Render (atomar)
+                // 1. Decrypt (nur alle 2s, schnell wenn gecacht)
+                esp::update_decrypt(g_state);
+
+                // 2. Camera + lokale Position (IMMER, ~5 reads, <10ms)
+                esp::update_camera(g_state);
+
+                // 3. State-Kopie fuer Render (SOFORT nach Camera update!)
                 {
                     std::lock_guard<std::mutex> lock(esp::g_swap_mutex);
                     g_render_state = g_state;
                 }
 
+                // 4. Spieler-Batch: nur 10 Slots pro Zyklus (~60 reads, <30ms)
+                esp::update_players_batch(g_state);
+
+                // 5. Aimbot
                 run_aimbot();
 
                 // Debug
                 static DWORD lp = 0; DWORD n = GetTickCount();
                 if (n - lp > 5000) { lp = n;
-                    printf("[ESP] valid=%d lpos=(%.0f,%.0f,%.0f) cam=(%.0f,%.0f,%.0f) local=%d team=%d players=%d\n",
+                    printf("[ESP] valid=%d lpos=(%.0f,%.0f,%.0f) local=%d team=%d players=%d cursor=%d\n",
                         g_state.valid,
                         g_state.local_pos.x, g_state.local_pos.y, g_state.local_pos.z,
-                        g_state.camera.x, g_state.camera.y, g_state.camera.z,
-                        g_state.local_index, g_state.local_team, esp::g_player_count);
+                        g_state.local_index, g_state.local_team,
+                        esp::g_player_count, esp::g_scan_cursor);
                 }
             }
-            Sleep(10);
+            Sleep(5); // 5ms pause zwischen batches
         }
         printf("[ESP-THREAD] Beendet\n");
     });

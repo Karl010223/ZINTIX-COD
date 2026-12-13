@@ -405,24 +405,24 @@ inline void update_decrypt(EspState& s)
 	if (cod::plausible_pos(s.local_pos) || cod::plausible_pos(s.camera)) s.valid = true;
 }
 
-// Player-Cache updaten: schreibt in write-buffer, dann swap
-inline void update_players(const EspState& s)
+// INKREMENTELLES Scannen: nur BATCH_SIZE Spieler pro Aufruf, nicht alle auf einmal.
+// So bleibt der Thread frei fuer Camera-Updates zwischen den Batches.
+inline constexpr int BATCH_SIZE = 10;
+inline int g_scan_cursor = 0; // aktueller Scan-Startpunkt
+
+inline void update_players_batch(const EspState& s)
 {
 	if (!s.valid || !s.client_base) return;
-	const DWORD now = GetTickCount();
-	if (now - g_last_player_update < 50) return;
-	g_last_player_update = now;
 
-	// In WRITE buffer schreiben (Render liest parallel aus READ buffer)
 	CachedPlayer* buf = g_players_buf[g_write_idx];
-	int count = 0;
-
-	const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
 	const cod::Vec3& org = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
 
-	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
-		buf[slot].active = false;
+	// Nur BATCH_SIZE Slots pro Aufruf scannen
+	const int start = g_scan_cursor;
+	const int end = (start + BATCH_SIZE < cod::kMaxSlots) ? start + BATCH_SIZE : cod::kMaxSlots;
 
+	for (int slot = start; slot < end; ++slot) {
+		buf[slot].active = false;
 		if (slot == s.local_index) continue;
 
 		const auto p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
@@ -445,26 +445,20 @@ inline void update_players(const EspState& s)
 		buf[slot].visible = true;
 		buf[slot].health = 100;
 		buf[slot].name[0] = '\0';
-
-		if (cod::is_heap(na_base)) {
-			const auto ni = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
-			if (ni >= 0 && ni < 1000) {
-				const auto ne = na_base + static_cast<std::uint64_t>(ni) * cod::name_array::size;
-				int hp = cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health);
-				buf[slot].health = (hp >= 0 && hp <= 250) ? hp : 100;
-				s.fn(s.ctx, ne + cod::name_array::entry_name, buf[slot].name, 36);
-				for (char& c : buf[slot].name) if (c && (c < 32 || c > 126)) c = '?';
-			}
-		}
-
 		buf[slot].active = true;
-		++count;
 	}
 
-	g_player_count_buf[g_write_idx] = count;
+	g_scan_cursor = end;
 
-	// SWAP: Render sieht jetzt die neuen Daten
-	swap_player_buffers();
+	// Wenn komplett durchgescannt: swap buffers + Zaehler updaten + cursor reset
+	if (g_scan_cursor >= cod::kMaxSlots) {
+		g_scan_cursor = 0;
+		int count = 0;
+		for (int i = 0; i < cod::kMaxSlots; ++i)
+			if (buf[i].active) ++count;
+		g_player_count_buf[g_write_idx] = count;
+		swap_player_buffers();
+	}
 }
 
 // forward-declare fuer render_world
