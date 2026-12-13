@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 // forward: settings aus zintix_menu.h (globals)
 // alle inline-variablen die der renderer braucht
@@ -274,7 +275,6 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 }
 
 // --- Player-Cache: Double-Buffer (ESP schreibt A, Render liest B, dann swap) ---
-#include <mutex>
 
 struct CachedPlayer {
 	bool          active = false;
@@ -329,6 +329,11 @@ struct EspState {
 
 // Cache fuer stabile Werte (ueberlebt einzelne fehlgeschlagene Reads)
 inline cod::Vec3 g_last_camera{};
+
+// w2s Wrapper: benutzt g_last_camera als origin (fuer draw-funktionen die keine cam bekommen)
+inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out) {
+	return w2s_cam(ref, g_last_camera, world, out);
+}
 inline int g_last_local_index = -1;
 inline int g_last_local_team = 0;
 inline int g_fail_count = 0;
