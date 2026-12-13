@@ -13,10 +13,9 @@
 
 namespace cod {
 
-// Build 0x6B0298F1 — globals (TODO: muessen per Dumper neu gescannt werden)
-// Die alten Werte sind von Build 0x6B0296AE und wahrscheinlich verschoben.
+// Build 0x6B0296AE — globals (Vyper offsets)
 struct globals {
-    inline static constexpr uintptr_t timestamp             = 0x6B0298F1;
+    inline static constexpr uintptr_t timestamp             = 0x6B0296AE;
     inline static constexpr uintptr_t ref_def               =  0xC6968B8; // TODO: neu scannen
     inline static constexpr uintptr_t name_array            =  0xE5E8320; // TODO: neu scannen
     inline static constexpr uintptr_t camera_base           =  0xC3D1CF0; // TODO: neu scannen
@@ -28,14 +27,14 @@ struct globals {
     inline static constexpr uintptr_t ms_compassSystemArray =  0xE43AAC0; // TODO: neu scannen
 };
 
-// Build 0x6B0298F1 — decrypt RVAs (aus PE-Dump Analyse)
+// Build 0x6B0296AE — decrypt RVAs (Vyper offsets)
 struct decrypt_rva {
-    inline static constexpr uintptr_t client_info_enc  =  0xDBCCAC0; // TODO: neu scannen
-    inline static constexpr uintptr_t client_info_key  =  0xD92E880; // TODO: neu scannen
-    inline static constexpr uintptr_t client_base_enc  =   0x23CDA8; // TODO: neu scannen
-    inline static constexpr uintptr_t client_base_key  =  0xD92E880; // TODO: neu scannen
-    inline static constexpr uintptr_t bone_enc         = 0x12EE2050; // TODO: neu scannen
-    inline static constexpr uintptr_t bone_key         =  0xD92E880; // TODO: neu scannen
+    inline static constexpr uintptr_t client_info_enc  =  0xE75C8B0; // Vyper: Read<>(base + 0xE75C8B0)
+    inline static constexpr uintptr_t client_info_key  =  0xD35966C; // Vyper: xor rcx, [base + 0xD35966C]
+    inline static constexpr uintptr_t client_base_enc  =   0x27F398; // Vyper: Read<>(client_info + 0x27F398)
+    inline static constexpr uintptr_t client_base_key  =  0xD359688; // Vyper: xor r15, [base + 0xD359688]
+    inline static constexpr uintptr_t bone_enc         = 0x12DC6EE8; // Vyper: Read<>(base + 0x12DC6EE8)
+    inline static constexpr uintptr_t bone_key         =  0xD35978C; // Vyper: mov r9, [base + 0xD35978C]
     // Build 0x6B0298F1 Decrypt-Stubs (aus PE-Dump, PEB-access pattern scan)
     // 0x96C8EC0: PEB@+0x13, 1-arg dispatcher (client_info)
     // 0x96CDD00: PEB@+0x15, 2-arg dispatcher (client_base)
@@ -191,22 +190,658 @@ inline std::uint64_t get_refdef_ptr(ReadFn fn, void* ctx, std::uint64_t base) {
     return is_heap(p) ? p : 0;
 }
 
-// ---- Decrypt-Routinen Build 0x6B0298F1 ----
-// TODO: hier kommen die echten C++ decrypt-routinen rein
-// sobald sie reversed oder vom dev geliefert werden.
+// ---- Decrypt-Routinen Build 0x6B0296AE (Vyper) ----
+// Aus offsets_mw4_steam_0x6B0296AE.h, angepasst auf DMA ReadFn.
+// client_info: kein switch, direkte Arithmetik
+// client_base: switch((peb >> 0x1E) & 0xF), 16 cases
+// bone_base: switch((~peb >> 0xC) & 0xF), 16 cases
+
 inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
-    // Placeholder — braucht echte Routine
-    return 0;
+    const std::uint64_t mb = base;
+    std::uint64_t rax = mb, rbx = mb, rcx = mb, rdx = mb, rdi = mb;
+    rax = rd<std::uint64_t>(fn, ctx, base + 0xE75C8B0);
+    if (!rax) return 0;
+    rcx = peb;
+    rdx = rdi + 0x4B7BA3E5;
+    rcx ^= rdx;
+    rax -= rcx;
+    rcx = 0x6A92536971617EA5ull;
+    rax *= rcx;
+    rcx = 0;
+    rcx = _rotl64(rcx, 0x10);
+    rcx ^= rd<std::uint64_t>(fn, ctx, base + 0xD35966C);
+    rcx = ~rcx;
+    rax *= rd<std::uint64_t>(fn, ctx, rcx + 0x11);
+    rcx = rax;
+    rcx >>= 0x17;
+    rdx = rax;
+    rdx >>= 0x2E;
+    rdx ^= rcx;
+    rcx = 0x2E4FD31E58FDC149ull;
+    rax ^= rcx;
+    rax ^= rdx;
+    rcx = rax;
+    rcx >>= 0x7;
+    rcx ^= rax;
+    rbx = rcx;
+    rbx >>= 0xE;
+    rbx ^= rcx;
+    rcx >>= 0x38;
+    rcx ^= rbx;
+    rbx >>= 0x1C;
+    rbx ^= rcx;
+    return rbx;
 }
 
 inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
 {
+    const std::uint64_t mb = base;
+    std::uint64_t rax = mb, rbx = mb, rcx = mb, rdx = mb, rbp = mb, rdi = mb, rsi = mb;
+    std::uint64_t r8 = mb, r9 = mb, r10 = mb, r11 = mb, r12 = mb, r13 = mb, r14 = mb, r15 = mb;
+    rbp = rd<std::uint64_t>(fn, ctx, client_info + 0x27f398);
+    if (!rbp) return 0;
+    rcx = peb;
+    rdx = rcx;
+    rdx >>= 0x1E;
+    rdx &= 0xF;
+    switch (rdx) {
+    case 0:
+    {
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15); rax = r15;
+        r8 = 0x2038C282A9928A93ull;
+        r12 = rbp; r12 >>= 0x27; rbp ^= r12;
+        r12 = base; rbp += r12;
+        r12 = base; rbp ^= r12;
+        r12 = 0x49E0769EE2EAA594ull; rbp += r12;
+        rbp *= rd<std::uint64_t>(fn, ctx, rax + 0x11);
+        rbp *= r8;
+        r12 = base; rbp += r12;
+        r12 = 0x99F8AF2D7232E36ull; rbp += r12;
+        return rbp;
+    }
+    case 1:
+    {
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15); rax = r15;
+        r13 += 0x75F656FD; r13 = ~r13;
+        rdx = rcx; rdx -= r13;
+        r14 = 0xF2D4741942134F83ull;
+        rbp *= r14;
+        rbp *= rd<std::uint64_t>(fn, ctx, rax + 0x11);
+        rbp += rcx;
+        r15 = rbp; r15 >>= 0x2; rbp ^= r15;
+        r15 = rbp; r15 >>= 0x4; rbp ^= r15;
+        r15 = rbp; r15 >>= 0x8; rbp ^= r15;
+        r15 = rbp; r15 >>= 0x10; r15 ^= rbp;
+        rbp = r15; rbp >>= 0x20; rbp ^= r15;
+        r15 = rbp; r15 >>= 0x22; rbp ^= r15;
+        rbp += rdx;
+        rsi = 0xFAF0CFEB1BB35ABFull; rbp *= rsi;
+        r15 = 0x2D5F7EC83039CCC9ull; rbp *= r15;
+        return rbp;
+    }
+    case 2:
+    {
+        rdx = base + 0x4091; rdx ^= rcx;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        rdx = ~rdx;
+        r15 = _byteswap_uint64(r15); rax = r15;
+        r11 = 0x2945211A5CBC9C53ull;
+        r15 = rbp; r15 >>= 0x1B; rbp ^= r15;
+        r15 = rbp; r15 >>= 0x36; rbp ^= r15;
+        r15 = 0xF9D0D756ADC523Cull; rbp += r15;
+        rbp += r11; rbp ^= rcx;
+        rbp *= rd<std::uint64_t>(fn, ctx, rax + 0x11);
+        r15 = 0x2A25F6070CB7F517ull; rbp *= r15;
+        rbp -= rdx; rbp -= rcx;
+        return rbp;
+    }
+    case 3:
+    {
+        rdx = r13 + 0x6AC3F1C2; rdx ^= rcx;
+        r8 = rcx + r13; r8 += 0x9184;
+        r9 = rcx + 1; r11 = base + 0x3E9; r9 *= r11;
+        r10 = base + 0x676D; r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r10 ^= rcx; r15 = _byteswap_uint64(r15); r12 = r15;
+        rbp *= rd<std::uint64_t>(fn, ctx, r12 + 0x11);
+        rax = 0x84465F647CF6971Full; rbp *= rax;
+        rax = 0xE0E578AEBE5E7E68ull; rbp += rax;
+        rbp -= rdx; rbp ^= r8;
+        rax = rbp; rax >>= 0xF; rbp ^= rax;
+        r15 = rbp; r15 >>= 0x1E;
+        rax = rbp; rax >>= 0x3C; rax ^= r15; rbp ^= rax;
+        rbp += r9; rbp ^= r10;
+        return rbp;
+    }
+    case 4:
+    {
+        rdx = r13 + 0x5A01D7C0; rdx ^= rcx;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15); r12 = r15;
+        rbp += rdx;
+        rbp *= rd<std::uint64_t>(fn, ctx, r12 + 0x11);
+        rax = base; rbp -= rax;
+        rax = 0x34B4B7B742102403ull; rbp *= rax;
+        rax = rbp; rax >>= 0x26; rbp ^= rax;
+        rbp += rcx;
+        rax = rbp; rax >>= 0x1A; rbp ^= rax;
+        rax = rbp; rax >>= 0x34; rbp ^= rax;
+        rax = 0xC96562464A80B43Aull; rbp ^= rax;
+        return rbp;
+    }
+    case 5:
+    {
+        rdx = base + 0xC370;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15); rdx ^= rcx;
+        r8 = r13 + 0x7BA47956; r8 ^= rcx;
+        rbp ^= r8; rbp -= rdx;
+        rbp *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        rax = 0xA7A68AEA7103C3DFull; rbp += rax;
+        rax = base; rbp += rax;
+        rax = rbp; rax >>= 0x1F; rbp ^= rax;
+        rax = rbp; rax >>= 0x3E; rbp ^= rax;
+        rax = 0x5A425568AC619166ull; rbp ^= rax;
+        rax = 0x27BD7CF12811CFDBull; rbp *= rax;
+        return rbp;
+    }
+    case 6:
+    {
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15);
+        rdi = 0x10D28CB82D4B6E02ull; r13 = 0xC7130A4BE573A3EAull;
+        rsi = 0x35FEBEC6EADF50EBull;
+        rax = rbp; rax >>= 0xE; rax ^= rbp;
+        rbp >>= 0x38; rbp ^= rax; rax >>= 0x1C; rbp ^= rax;
+        rax = rbp; rax >>= 0x17; rbp ^= rax;
+        rax = rbp; rax >>= 0x2E; rbp ^= rax;
+        rax = base; rbp += rax;
+        rbp *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        rbp *= rsi; rbp += rdi; rbp ^= r13; rbp -= rcx;
+        return rbp;
+    }
+    case 7:
+    {
+        rdx = rcx; rdx -= r13;
+        r8 = 0x612699A10BC456F5ull; r8 += rdx;
+        r13 += 0x27183DAC; r13 ^= rcx; r13 = ~r13;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15);
+        r11 = 0xB55E2905FB6C82B3ull;
+        rbp += rcx;
+        rax = rbp; rax >>= 0x1E;
+        r10 = rbp; r10 >>= 0x3C; r10 ^= rax; r10 ^= rbp;
+        r10 += r13;
+        r10 *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        rbp = r10; rbp *= r11; rbp += r8;
+        return rbp;
+    }
+    case 8:
+    {
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15);
+        rdx = base + 0xC543; rdx = ~rdx; rdx += rcx;
+        rbp -= rcx;
+        rax = 0x592371A77BB1CDDEull; rbp += rax;
+        rbp ^= rdx;
+        rax = rbp; rax >>= 0x1E;
+        rsi = rbp; rsi >>= 0x3C; rsi ^= rax; rbp ^= rsi;
+        rax = base; rbp -= rax;
+        rbp *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        rax = 0xEFE8E6F0A1C49101ull; rbp *= rax;
+        rax = rbp; rax >>= 0xB; rbp ^= rax;
+        rax = rbp; rax >>= 0x16;
+        rsi = rbp; rsi >>= 0x2C; rsi ^= rax; rbp ^= rsi;
+        return rbp;
+    }
+    case 9:
+    {
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15); r12 = r15;
+        rdx = base + 0x9DCE; rdx = ~rdx; rdx *= rcx;
+        r10 = 0xBAC3F3593A1B9F1ull;
+        rbp ^= rcx;
+        rax = rbp; rax >>= 0x23; rbp ^= rax;
+        rbp ^= rdx; rbp -= rcx;
+        rbp *= rd<std::uint64_t>(fn, ctx, r12 + 0x11);
+        rax = base; rbp += rax;
+        rax = 0xAF8051E6DBE6BF5Full; rbp *= rax;
+        rbp *= r10;
+        return rbp;
+    }
+    case 10:
+    {
+        rdx = r13 + 0x49FDC981; rdx = ~rdx;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15);
+        rdx -= rcx; r13 += 0x6844AC7B;
+        r9 = rcx; r9 -= r13;
+        rbp += rcx;
+        rbp *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        rax = rbp; rax >>= 0xC; rax ^= rbp;
+        r12 = rax; r12 >>= 0x18;
+        rbp = rax; rbp >>= 0x30; rbp ^= r12; rbp ^= rax;
+        rbp += rdx;
+        rax = 0x502FE78D3714F4BDull; rbp *= rax;
+        rbp ^= r9;
+        rax = 0xEDA9D00703DF4D7Cull; rbp += rax;
+        return rbp;
+    }
+    case 11:
+    {
+        rdx = base + 0x69C8; rdx = ~rdx;
+        r9 = base + 0x283C; r9 = ~r9;
+        r11 = rcx; r11 = ~r11;
+        r13 += 0x49E8C752;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15); r12 = r15;
+        r13 *= r11; rdx -= rcx; r9 -= rcx;
+        rsi = 0xE0EF70CB71A2AFC3ull;
+        rbp += r9; rbp += rcx; rbp ^= r13;
+        rbp *= rd<std::uint64_t>(fn, ctx, r12 + 0x11);
+        rbp += rdx; rbp *= rsi;
+        rax = rbp; rax >>= 0x4; rax ^= rbp;
+        rbp = rax; rbp >>= 0x8; rbp ^= rax;
+        rax = rbp; rax >>= 0x10; rbp ^= rax;
+        rax = rbp; rax >>= 0x20; rbp ^= rax;
+        rax = rbp; rax >>= 0x28; rbp ^= rax;
+        return rbp;
+    }
+    case 12:
+    {
+        rdx = base + 0xA17D; rdx ^= rcx;
+        r13 += 0x6119809F; r13 ^= rcx;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15);
+        r8 = base + 0x48A7; r8 *= rcx;
+        rbp += rdx;
+        rax = 0xBAD022AE9CD95542ull; rbp ^= rax;
+        rax = rbp; rax >>= 0xE; rax ^= rbp;
+        rbp = rax; rbp >>= 0x1C; rbp ^= rax;
+        rax = rbp; rax >>= 0x38; rax ^= rbp;
+        r12 = 0xF43DFDD3F9BCBFC1ull; rax += r12;
+        rbp = rax;
+        rax = 0xC194CB4526F905ABull; rbp *= rax;
+        rbp -= r13; rbp ^= r8;
+        rbp *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        return rbp;
+    }
+    case 13:
+    {
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15);
+        rdx = r13; rdx -= rcx; rdx += 0x5C83;
+        r13 += 0x7F4D4090; r13 = ~r13;
+        r8 = rcx; r8 -= r13;
+        r11 = 0xF07039134149D117ull;
+        rbp *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        rbp *= r11; rbp ^= r8;
+        rax = rbp; rax >>= 0xB; rax ^= rbp;
+        r12 = rax; r12 >>= 0x16;
+        rbp = rax; rbp >>= 0x2C; rbp ^= r12; rbp ^= rax;
+        rax = 0x26A71A09ADC0F783ull; rbp ^= rax;
+        rax = rbp; rax >>= 0x1E;
+        r12 = rdx; r12 ^= rbp;
+        rbp >>= 0x3C; rbp ^= rax; rbp ^= r12;
+        return rbp;
+    }
+    case 14:
+    {
+        rcx = ~rcx;
+        rdx = rcx + r13; rdx += 0x19C30710;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15); r12 = r15;
+        r8 = r13 + 0x3D327DC5; r8 ^= rcx;
+        rax = 0x5798923F3C92FD8Bull; rbp *= rax;
+        rax = 0xA6720977AC458D61ull; rbp *= rax;
+        rax = rbp; rax >>= 0xC; rbp ^= rax;
+        rax = rbp; rax >>= 0x18; rbp ^= rax;
+        rax = rbp; rax >>= 0x30; rbp ^= rax;
+        rax = base; rbp += rax;
+        rbp *= rd<std::uint64_t>(fn, ctx, r12 + 0x11);
+        rbp -= r8; rbp ^= rdx;
+        rax = 0xC1993351D8C890EDull; rbp *= rax;
+        return rbp;
+    }
+    case 15:
+    {
+        rdx = base + 0xBD9E; rdx ^= rcx; rdx = ~rdx;
+        rcx -= r13; rcx += 0xFFFFFFFFFFFFD392ull;
+        r15 = 0; r15 = _rotl64(r15, 0x10);
+        r15 ^= rd<std::uint64_t>(fn, ctx, base + 0xD359688);
+        r15 = _byteswap_uint64(r15);
+        r14 = 0xDAB2784A40864B11ull; rsi = 0xDC55FB467201432Bull;
+        rbp += rcx; rbp += rdx; rbp *= rsi;
+        rax = 0x317B10ECFFF883DBull; rbp ^= rax;
+        rbp *= rd<std::uint64_t>(fn, ctx, r15 + 0x11);
+        rbp *= r14;
+        rax = base; rbp ^= rax;
+        rax = rbp; rax >>= 0x1F;
+        r9 = rbp; r9 >>= 0x3E; r9 ^= rax; rbp ^= r9;
+        return rbp;
+    }
+    }
     return 0;
 }
 
 inline std::uint64_t decrypt_bone_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
+    const std::uint64_t mb = base;
+    std::uint64_t rax = mb, rbx = mb, rcx = mb, rdx = mb, rbp = mb, rdi = mb, rsi = mb;
+    std::uint64_t r8 = mb, r9 = mb, r10 = mb, r11 = mb, r12 = mb, r13 = mb, r14 = mb, r15 = mb;
+    r15 = rd<std::uint64_t>(fn, ctx, base + 0x12DC6EE8);
+    if (!r15) return 0;
+    rdx = peb;
+    rcx = rdx; rcx = ~rcx;
+    rax = rcx; rax >>= 0xC; rax &= 0xF;
+    switch (rax) {
+    case 0:
+    {
+        rax = base;
+        rsi = rax + rdx;
+        r8 = rax + 0x48759776; r8 ^= rdx; r8 = ~r8;
+        r9 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C);
+        r10 = rax + 0x6AB0087B; r10 = ~r10; r10 += rdx;
+        rdx = r10; rdx = 0 - rdx;
+        r11 = 0xFFFFFFFFD2A1A090ull; r11 -= rsi;
+        r9 = ~r9;
+        rsi = r15; rsi >>= 0x1C; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x38; r15 ^= rsi;
+        r15 += r11;
+        rsi = 0xA37A719472334AD3ull; r15 *= rsi;
+        rsi = 0xEF5C2985507565CCull; r15 ^= rsi;
+        rsi = 0; rsi = _rotl64(rsi, 0x10);
+        r15 += r8; rsi ^= r9;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        r15 += rdx;
+        return r15;
+    }
+    case 1:
+    {
+        rax = base; rcx -= rax; rcx += 0xFFFFFFFFFFFF7DFFull;
+        rdx = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); rdx = ~rdx;
+        r15 += rcx;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= rdx;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        r15 += rax;
+        rsi = r15; rsi >>= 0xE; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x1C; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x38; r15 ^= rsi;
+        rsi = 0x212615240726B94Cull; r15 ^= rsi;
+        rsi = 0x90AA09A4ED5CA60Dull; r15 *= rsi;
+        rsi = 0x1F15F9566EEA4529ull; r15 *= rsi;
+        rsi = r15; rsi >>= 0x16;
+        rbx = r15; rbx >>= 0x2C; rbx ^= rsi; r15 ^= rbx;
+        return r15;
+    }
+    case 2:
+    {
+        rcx = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); rcx = ~rcx;
+        rsi = r15; rsi >>= 0x1D;
+        rbx = r15; rbx >>= 0x3A; rbx ^= rsi; r15 ^= rbx;
+        rsi = 0x5C7A4BCDD580B87Dull; r15 *= rsi;
+        rsi = r15; rsi >>= 0x20; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x6; rsi ^= r15;
+        rbx = rsi; rbx >>= 0xC; rbx ^= rsi;
+        r15 = rbx; r15 >>= 0x18; r15 ^= rbx;
+        rsi = r15; rsi >>= 0x30; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x13; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x26; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x1E; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x3C; rsi ^= r15;
+        rbx = 0; rbx = _rotl64(rbx, 0x10); rbx ^= rcx;
+        rsi *= rd<std::uint64_t>(fn, ctx, rbx + 0xB);
+        rbx = 0xF53B587B4BC65CA5ull; rsi ^= rbx;
+        r15 = rsi;
+        return r15;
+    }
+    case 3:
+    {
+        rax = base; rdx += rax;
+        r8 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C);
+        r9 = 0xFFFFFFFFFFFF5DEDull; r9 -= rdx; r8 = ~r8;
+        r15 ^= rax;
+        rsi = 0x13506C65084F432Full; r15 *= rsi;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= r8;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        r15 += r9;
+        rsi = 0xD571B8280C0F523Aull; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x26; r15 ^= rsi;
+        rsi = 0xC2D83D540D7B8339ull; r15 *= rsi;
+        r15 -= rax;
+        return r15;
+    }
+    case 4:
+    {
+        rax = rd<std::uint64_t>(fn, ctx, base + 0xD35978C);
+        rdx = base;
+        r8 = rcx + rdx; r8 += 0x8E1E; rax = ~rax;
+        r12 = 0xACF7D04B271F6DD2ull;
+        r15 += rcx;
+        rsi = 0x3B17E9567F874639ull; r15 *= rsi; r15 += r12;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= rax;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        rsi = 0x9B4F802C1CD01311ull; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x28; r15 ^= rsi;
+        r15 += r8;
+        rsi = r15; rsi >>= 0x7; r15 ^= rsi;
+        rsi = r15; rsi >>= 0xE; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x1C;
+        rbx = r15; rbx >>= 0x38; rbx ^= rsi; r15 ^= rbx;
+        return r15;
+    }
+    case 5:
+    {
+        rax = rd<std::uint64_t>(fn, ctx, base + 0xD35978C);
+        rdx = base;
+        r8 = rdx + 0x25F00F88; r8 = ~r8; r8 *= rcx; rax = ~rax;
+        rsi = r15; rsi >>= 0xC; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x18; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x30; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x20; rsi ^= r15; rsi -= rcx; r15 = rsi;
+        rsi = 0x5EE9C7C3342CF2B1ull; r15 *= rsi;
+        rsi = 0x19D07F026C446F0ull; r15 ^= rsi;
+        rsi = 0; rsi = _rotl64(rsi, 0x10);
+        r15 += r8; rsi ^= rax;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        r15 -= rcx;
+        return r15;
+    }
+    case 6:
+    {
+        rax = base;
+        r8 = rax + rdx; r8 += 0x7E53AC54;
+        r10 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C);
+        rdx += rax; rdx += 0x9D0F; r10 = ~r10;
+        rsi = r15; rsi >>= 0x25; rsi ^= r15;
+        rbx = 0xFD4EDCB353CE8409ull; rsi ^= rbx;
+        r15 = rsi; r15 ^= rdx;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= r10;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        rsi = 0xAFA58A1CC675EDA9ull; r15 *= rsi;
+        rsi = r15; rsi >>= 0x5; r15 ^= rsi;
+        rsi = r15; rsi >>= 0xA; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x14; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x28; r15 ^= rsi;
+        r15 += r8;
+        return r15;
+    }
+    case 7:
+    {
+        rax = base; rcx += rax; rcx += 0x39A5366A;
+        r8 = rax + 0x66329CE9; r8 ^= rdx;
+        rdx = 0x22F902ADDB1A390Full; rdx ^= r8;
+        r9 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); r9 = ~r9;
+        rsi = 0xF8EFA5B99601C7AEull; r15 += rsi;
+        r15 ^= rcx;
+        rsi = r15; rsi >>= 0x7; r15 ^= rsi;
+        rsi = r15; rsi >>= 0xE; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x1C; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x38; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x17; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x2E; rsi ^= r15;
+        r15 = 0x3B8C102D73662653ull; rsi *= r15;
+        r15 = rsi; r15 ^= rdx;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= r9;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        return r15;
+    }
+    case 8:
+    {
+        rax = base + 0x1CC0; rdx ^= rax;
+        r8 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); r8 = ~r8;
+        r15 ^= rcx; r15 ^= rdx;
+        rsi = 0xB7AC4F4146F6EF2Bull; r15 *= rsi;
+        r15 += rcx;
+        rsi = r15; rsi >>= 0x1; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x2; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x4; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x8; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x10; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x20; r15 ^= rsi;
+        r15 ^= rcx;
+        rsi = r15; rsi >>= 0x16; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x2C; rsi ^= r15;
+        rbx = 0; rbx = _rotl64(rbx, 0x10); rbx ^= r8;
+        rsi *= rd<std::uint64_t>(fn, ctx, rbx + 0xB);
+        return rsi;
+    }
+    case 9:
+    {
+        rax = base; rdx += rax; rdx += 0x7137721E;
+        r8 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); r8 = ~r8;
+        rsi = 0x5F01D755CE2F2B8Dull; r15 += rsi;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= r8;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        rsi = 0xD882F9C96EEEDE91ull; r15 *= rsi;
+        r15 += rdx; r15 += rcx;
+        rsi = 0x9B97129E44CE8AA0ull; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x12; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x24; r15 ^= rsi;
+        r15 += rax;
+        return r15;
+    }
+    case 10:
+    {
+        r8 = base;
+        rax = r8 + 0x32E6A72D; rdx ^= rax;
+        rax = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); rax = ~rax;
+        rsi = r15; rsi >>= 0x5; rsi ^= r15;
+        r15 = rsi; r15 >>= 0xA; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x14; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x28; r15 ^= rsi;
+        rsi = 0x3DC5360D35295420ull; r15 += rsi;
+        r15 -= rcx;
+        rsi = 0x9218D0F68D761B81ull; r15 ^= rsi;
+        rsi = 0xE0388707A75EA387ull; r15 *= rsi;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= rax;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        r15 += rdx; r15 ^= rcx;
+        return r15;
+    }
+    case 11:
+    {
+        rax = base;
+        rdx = rax + 0x40B42DD1; rdx *= rcx;
+        r8 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); r8 = ~r8;
+        r15 ^= rcx;
+        rsi = r15; rsi >>= 0x9; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x12; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x24;
+        rbx = r15; rbx >>= 0x27; rbx ^= rsi; r15 ^= rbx;
+        r15 ^= rdx;
+        rsi = r15; rsi >>= 0x20; r15 ^= rsi;
+        rsi = 0xC31BCA9C239A56C9ull; r15 *= rsi;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= r8;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        r15 += rax;
+        return r15;
+    }
+    case 12:
+    {
+        rax = base + 0xBFF8; rcx *= rax;
+        rax = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); rax = ~rax;
+        rdi = base;
+        r9 = 0x6E9418BDA3032968ull;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= rax;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        rsi = r15; rsi >>= 0x20; r15 ^= rsi;
+        r15 ^= rdi; r15 += rcx; r15 += rdi; r15 ^= r9;
+        rsi = 0x8FEF94A5F679AC9Dull; r15 *= rsi;
+        rsi = 0x5A1CF54C022FBE78ull; r15 += rsi;
+        return r15;
+    }
+    case 13:
+    {
+        rax = base;
+        rdx = rax + 0x78A9CF23; rcx *= rdx;
+        r8 = rd<std::uint64_t>(fn, ctx, base + 0xD35978C); r8 = ~r8;
+        r11 = 0x23D8079453A11252ull; r15 += r11;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= r8;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        rsi = r15; rsi >>= 0xE; r15 ^= rsi;
+        rsi = r15; rbx = r15; rbx >>= 0x26; rbx ^= r15;
+        r15 >>= 0x1C; rsi >>= 0x38; rsi ^= r15; rbx ^= rsi;
+        r11 = 0x1BE7FAD0A9F8F2A9ull; rbx *= r11;
+        r15 = rbx; r15 += rax;
+        rsi = 0x5EE2051FE46BD04Full; r15 *= rsi;
+        r15 += rcx;
+        return r15;
+    }
+    case 14:
+    {
+        rax = rd<std::uint64_t>(fn, ctx, base + 0xD35978C);
+        rdx = base;
+        r8 = rcx + rdx; r8 += 0x6327;
+        r9 = base + 0xD704; r9 *= rcx; rax = ~rax;
+        rsi = r15; rsi >>= 0xA; rsi ^= r15;
+        r15 = rsi; r15 >>= 0x14; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x28; rsi ^= r15;
+        rbx = 0; rbx = _rotl64(rbx, 0x10); rbx ^= rax;
+        rsi *= rd<std::uint64_t>(fn, ctx, rbx + 0xB);
+        rsi += r8;
+        rbx = 0x7C97B72196C3270Full; rsi ^= rbx;
+        rbx = 0xF53F4B7B2D042B57ull; rsi *= rbx;
+        r15 = rsi; r15 -= r9;
+        rsi = r15; rsi >>= 0x1D; r15 ^= rsi;
+        rsi = r15; rsi >>= 0x3A; rsi ^= r15;
+        rbx = 0x2F22288443CB2F59ull; rsi *= rbx;
+        return rsi;
+    }
+    case 15:
+    {
+        rax = rd<std::uint64_t>(fn, ctx, base + 0xD35978C);
+        r8 = base + 0x62EF; r8 ^= rdx;
+        r9 = base; r10 = r9 + 0x48E1A5C7; r10 = ~r10; r10 *= rdx;
+        r8 += rcx; rax = ~rax;
+        rsi = r15; rsi >>= 0x26; r15 ^= rsi;
+        rsi = 0x99E7FC186F22C709ull; r15 *= rsi;
+        r15 -= r9;
+        rsi = 0x328A07A0AC0A422Bull; r15 *= rsi;
+        r15 ^= r10;
+        rsi = 0; rsi = _rotl64(rsi, 0x10); rsi ^= rax;
+        r15 *= rd<std::uint64_t>(fn, ctx, rsi + 0xB);
+        r15 += r8;
+        return r15;
+    }
+    }
     return 0;
 }
 
