@@ -201,7 +201,7 @@ void run_aimbot()
     dy *= speed;
 
     // an device senden
-    aim::g_device_instance.move(static_cast<int>(dx), static_cast<int>(dy));
+    aim::send_move(dx, dy);
 }
 
 // --- Main ---
@@ -240,9 +240,7 @@ int main(int, char**)
     std::thread aim_thread([] {
         while (g_running) {
             if (zx::i_aimdev != 4 && zx::i_aimdev_state != 2) {
-                zx::i_aimdev_state = 1;
-                const int baud = aim::baud_from_index(zx::i_aimdev_baud);
-                if (aim::g_device_instance.open(zx::s_aimdev_port, baud))
+                if (aim::connect_device())
                     zx::i_aimdev_state = 2;
                 else
                     zx::i_aimdev_state = 0;
