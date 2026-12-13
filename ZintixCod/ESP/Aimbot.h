@@ -109,16 +109,18 @@ inline AimTarget find_target(const esp::EspState& s)
 		if (slot == s.local_index) continue;
 
 		const std::uint64_t p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
-		if (!cod::rd<std::uint32_t>(s.fn, s.ctx, p + cod::player::valid)) continue;
+		if (!cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::valid)) continue;
 
-		// alive
-		const std::uint64_t ne = s.base + cod::name_array::ptr
-			+ static_cast<std::uint64_t>(slot) * cod::name_array::size;
-		const int alive = cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_alive);
+		// name_array via Global-Pointer + name_index
+		const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
+		const auto name_idx = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
+		const std::uint64_t ne = (cod::is_heap(na_base) && name_idx >= 0)
+			? na_base + static_cast<std::uint64_t>(name_idx) * cod::name_array::size : 0;
+		const int alive = ne ? cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_alive) : 1;
 		if (alive == 0) continue;
 
-		// team
-		const auto team = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::team);
+		// team (1 Byte!)
+		const auto team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
 		if (team == s.local_team && team != 0 && zx::b_ignore_team) continue;
 
 		// position
@@ -164,8 +166,8 @@ inline AimTarget find_target(const esp::EspState& s)
 		const float d2c = std::sqrt((sp.x - cx) * (sp.x - cx) + (sp.y - cy) * (sp.y - cy));
 		if (d2c > fov_px) continue; // ausserhalb des aim-fov
 
-		// hp
-		const int hp = cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health);
+		// hp (aus name_array, 0 wenn kein name_entry)
+		const int hp = ne ? cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health) : 100;
 
 		// prioritaet
 		bool better = false;

@@ -1,288 +1,342 @@
-// Zintix COD: Probe (Schritt 1).  Verbindet per DMA, findet das Spiel und gibt aus, ob die
-// Offsets und die Entschluesselung aus dem Export zum laufenden Build passen.  Noch kein ESP.
+// Zintix COD: DMA ESP + Aimbot mit DirectX11 Overlay und ImGui Menu.
+// Overlay ist transparent, klickbar nur wenn Menu offen (INSERT).
+// Config-Sync per WebSocket vom Webmenu.
 #include <Windows.h>
+#include <dwmapi.h>
+#include <d3d11.h>
 #include <cstdio>
-#include <cstdarg>
 #include <cstdint>
+#include <cstring>
+#include <cmath>
+#include <thread>
+#include <atomic>
 #include <string>
-#include <vector>
-#include <map>
-#include <algorithm>
-#include "vmmdll.h"
-#include "CodSDK.h"
-#include "Entities.h"
 
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "vmm.lib")
 #pragma comment(lib, "leechcore.lib")
 #pragma comment(lib, "FTD3XX.lib")
 
+#include "imgui.h"
+#include "imgui_impl_win32.h"
+#include "imgui_impl_dx11.h"
+#include "vmmdll.h"
+
+#include "SDK/CodSDK.h"
+#include "SDK/Entities.h"
+#include "ESP/EspMath.h"
+#include "ESP/Renderer.h"
+#include "ESP/Aimbot.h"
+#include "ESP/AimDevice.h"
+#include "ESP/ConfigSync.h"
+#include "UI/zintix_menu.h"
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+// --- DMA context ---
 namespace {
 
 struct Ctx { VMM_HANDLE h = nullptr; DWORD pid = 0; };
 
 bool ReadMem(void* c, std::uint64_t addr, void* dst, std::size_t size)
 {
-	auto* x = static_cast<Ctx*>(c);
-	if (!dst || !size || addr < 0x10000 || addr > 0x7FFFFFFFFFFFull) return false;
-	DWORD n = 0;
-	return VMMDLL_MemReadEx(x->h, x->pid, addr, static_cast<PBYTE>(dst), static_cast<DWORD>(size),
-		&n, VMMDLL_FLAG_NOCACHE) && n == size;
+    auto* x = static_cast<Ctx*>(c);
+    if (!dst || !size || addr < 0x10000 || addr > 0x7FFFFFFFFFFFull) return false;
+    DWORD n = 0;
+    return VMMDLL_MemReadEx(x->h, x->pid, addr, static_cast<PBYTE>(dst), static_cast<DWORD>(size),
+        &n, VMMDLL_FLAG_NOCACHE) && n == size;
 }
 
-FILE* g_log = nullptr;
-void Log(const char* fmt, ...)
-{
-	char buf[512];
-	va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
-	std::printf("%s\n", buf);
-	if (g_log) { std::fprintf(g_log, "%s\n", buf); std::fflush(g_log); }
-}
+// globals
+Ctx             g_ctx{};
+std::uint64_t   g_base = 0;
+std::uint64_t   g_peb = 0;
+esp::EspState   g_state{};
+cod::CullTracker g_tracker(0);
+std::atomic<bool> g_running{true};
+bool            g_menu_open = true;
 
-// Spielerslots lesen und zeigen, was der Server dem Client ueberhaupt streamt.  Die Bedeutung der
-// Felder (valid, pos/pos_data, name_array) ist aus dem Export uebernommen und UNGEPRUEFT: beide
-// Positions-Lesarten stehen im Log, damit sich zeigt, welche stimmt.
-void DumpPlayers(Ctx& ctx, std::uint64_t base, std::uint64_t clientInfo, std::uint64_t clientBase,
-	const cod::Vec3& cam, cod::CullTracker& trk)
-{
-	if (!cod::is_heap(clientBase)) { Log("    spieler: client_base ungueltig, uebersprungen"); return; }
-	const std::uint64_t now = GetTickCount64();
-	const int localIdx = cod::read_local_index(ReadMem, &ctx, clientInfo);
-	constexpr int kSlots = cod::kMaxSlots;
-	const char* const labels[5] = { "<100m", "<250m", "<500m", "<1000m", ">=1000m" };
-	const float limits[4] = { 100.0f, 250.0f, 500.0f, 1000.0f };
-	int bucket[5] = {}, nValid = 0, nPos = 0, shown = 0;
-	std::uint64_t maxAge = 0;
-	for (int s = 0; s < kSlots; ++s) {
-		const std::uint64_t p = clientBase + static_cast<std::uint64_t>(s) * cod::player::size;
-		if (!cod::rd<std::uint8_t>(ReadMem, &ctx, p + cod::player::valid)) { trk.Forget(s); continue; }
-		++nValid;
-		const auto team = cod::rd<std::uint8_t>(ReadMem, &ctx, p + cod::player::team);
-		const auto posPtr = cod::rd<std::uint64_t>(ReadMem, &ctx, p + cod::player::pos);
-		const auto posA = cod::rd<cod::Vec3>(ReadMem, &ctx, p + cod::player::pos);
-		cod::Vec3 posB{};
-		if (cod::is_heap(posPtr)) posB = cod::rd<cod::Vec3>(ReadMem, &ctx, posPtr + cod::player::pos_data);
-		const cod::Vec3& pos = cod::plausible_pos(posB) ? posB : posA;
-		float d = -1.0f;
-		std::uint64_t age = 0;
-		if (cod::plausible_pos(pos)) {
-			++nPos;
-			d = cod::dist_m(cam, pos);
-			age = trk.Update(s, pos, now).ageMs;
-			if (age > maxAge) maxAge = age;
-			int b = 0; while (b < 4 && d >= limits[b]) ++b;
-			++bucket[b];
-		}
-		if (shown < 12) {
-			const std::uint64_t e = base + cod::name_array::ptr + static_cast<std::uint64_t>(s) * cod::name_array::size;
-			char name[33] = {};
-			ReadMem(&ctx, e + cod::name_array::entry_name, name, 32);
-			for (char& c : name) if (c && (c < 32 || c > 126)) c = '?';
-			Log("    slot %3d%s team=%d d=%.0fm age=%llums hp=%d alive=%d posB=%s name=\"%s\"", s, s == localIdx ? " (lokal?)" : "",
-				team, d, (unsigned long long)age, cod::rd<std::int32_t>(ReadMem, &ctx, e + cod::name_array::entry_health),
-				cod::rd<std::int32_t>(ReadMem, &ctx, e + cod::name_array::entry_alive),
-				cod::plausible_pos(posB) ? "ja" : "nein", name);
-			++shown;
-		}
-	}
-	Log("    spieler: valid=%d mit_pos=%d lokal_index=%d  %s=%d %s=%d %s=%d %s=%d %s=%d  max_alter=%llums",
-		nValid, nPos, localIdx, labels[0], bucket[0], labels[1], bucket[1], labels[2], bucket[2],
-		labels[3], bucket[3], labels[4], bucket[4], (unsigned long long)maxAge);
-}
+// overlay
+HWND                    g_hwnd = nullptr;
+ID3D11Device*           g_device = nullptr;
+ID3D11DeviceContext*    g_devctx = nullptr;
+IDXGISwapChain*         g_swap = nullptr;
+ID3D11RenderTargetView* g_rtv = nullptr;
 
 } // namespace
 
-int main(int argc, char** argv)
+// --- DMA verbinden ---
+bool dma_connect(const char* proc)
 {
-	const char* procName = argc > 1 ? argv[1] : "cod.exe";
-	fopen_s(&g_log, "cod-probe.log", "w");
-	Log("Zintix COD Probe, Prozess: %s", procName);
+    zx::i_dma_state = 1; // verbindet
+    LPSTR args[] = { (LPSTR)"", (LPSTR)"-device", (LPSTR)"fpga://algo=0" };
+    g_ctx.h = VMMDLL_Initialize(3, args);
+    if (!g_ctx.h) { zx::i_dma_state = 0; return false; }
 
-	LPSTR args[] = { (LPSTR)"", (LPSTR)"-device", (LPSTR)"fpga://algo=0" };
-	Ctx ctx;
-	ctx.h = VMMDLL_Initialize(3, args);
-	if (!ctx.h) { Log("[-] VMM konnte nicht gestartet werden (Karte/Treiber?)"); return 1; }
-	Log("[+] VMM verbunden");
+    if (!VMMDLL_PidGetFromName(g_ctx.h, const_cast<LPSTR>(proc), &g_ctx.pid) || !g_ctx.pid) {
+        zx::i_dma_state = 0; return false;
+    }
 
-	if (!VMMDLL_PidGetFromName(ctx.h, const_cast<LPSTR>(procName), &ctx.pid) || !ctx.pid) {
-		Log("[-] Prozess %s nicht gefunden (Spiel gestartet?)", procName); return 2;
-	}
-	PVMMDLL_MAP_MODULEENTRY mod = nullptr;
-	if (!VMMDLL_Map_GetModuleFromNameU(ctx.h, ctx.pid, const_cast<LPSTR>(procName), &mod, 0) || !mod) {
-		Log("[-] Hauptmodul nicht gefunden"); return 3;
-	}
-	const std::uint64_t base = mod->vaBase;
-	VMMDLL_MemFree(mod);
+    PVMMDLL_MAP_MODULEENTRY mod = nullptr;
+    if (!VMMDLL_Map_GetModuleFromNameU(g_ctx.h, g_ctx.pid, const_cast<LPSTR>(proc), &mod, 0) || !mod) {
+        zx::i_dma_state = 0; return false;
+    }
+    g_base = mod->vaBase;
+    VMMDLL_MemFree(mod);
 
-	VMMDLL_PROCESS_INFORMATION info{};
-	SIZE_T cb = sizeof(info);
-	info.magic = VMMDLL_PROCESS_INFORMATION_MAGIC;
-	info.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
-	if (!VMMDLL_ProcessGetInformation(ctx.h, ctx.pid, &info, &cb)) { Log("[-] Prozess-Info fehlgeschlagen"); return 4; }
-	const std::uint64_t peb = info.win.vaPEB;
-	Log("[+] pid=%lu base=0x%llX peb=0x%llX", ctx.pid, (unsigned long long)base, (unsigned long long)peb);
+    VMMDLL_PROCESS_INFORMATION info{};
+    SIZE_T cb = sizeof(info);
+    info.magic = VMMDLL_PROCESS_INFORMATION_MAGIC;
+    info.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
+    if (!VMMDLL_ProcessGetInformation(g_ctx.h, g_ctx.pid, &info, &cb)) {
+        zx::i_dma_state = 0; return false;
+    }
+    g_peb = info.win.vaPEB;
+    zx::i_dma_state = 2; // verbunden
+    return true;
+}
 
-	// Build-Abgleich: PE-Zeitstempel des laufenden Spiels gegen die Werte aus dem Export.
-	const auto lfanew = cod::rd<std::uint32_t>(ReadMem, &ctx, base + 0x3C);
-	const auto stamp  = cod::rd<std::uint32_t>(ReadMem, &ctx, base + lfanew + 8);
-	const auto size   = cod::rd<std::uint32_t>(ReadMem, &ctx, base + lfanew + 0x50);
-	Log("Build: PE-Zeitstempel=0x%08X SizeOfImage=0x%X  (Export: Decrypt 0x6A6D4AEF, globals 0x%08llX) -> %s",
-		stamp, size, (unsigned long long)cod::globals::timestamp,
-		stamp == 0x6A6D4AEFu ? "passt zum Decrypt-Stand"
-		: stamp == cod::globals::timestamp ? "passt zum globals-Stand" : "PASST ZU KEINEM, Offsets veraltet");
+// --- Overlay erstellen ---
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 0;
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 
-	Log("\n--- Decrypt via Emulator ---");
-	// Debug: Emulator-Diagnose
-	{
-		Log("[DBG] stub_ci=0x%llX stub_cb=0x%llX peb=0x%llX",
-			(unsigned long long)cod::decrypt_rva::stub_client_info,
-			(unsigned long long)cod::decrypt_rva::stub_client_base,
-			(unsigned long long)peb);
-		uint8_t stub_bytes[8] = {};
-		ReadMem(&ctx, base + cod::decrypt_rva::stub_client_info, stub_bytes, 8);
-		Log("[DBG] stub_ci bytes: %02X %02X %02X %02X %02X %02X %02X %02X",
-			stub_bytes[0], stub_bytes[1], stub_bytes[2], stub_bytes[3],
-			stub_bytes[4], stub_bytes[5], stub_bytes[6], stub_bytes[7]);
-	}
+bool create_overlay(int w, int h)
+{
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"ZintixOverlay";
+    RegisterClassExW(&wc);
 
-	cod::CullTracker tracker(0); // Filter aus, bis die Messung die Grenze zeigt
-	for (int i = 0; i < 10; ++i) {
-		const int mode = cod::probe_client_info_mode(ReadMem, &ctx, base, peb);
-		const auto ci = cod::decrypt_client_info(ReadMem, &ctx, base, peb);
-		const auto cb2 = ci && cod::is_heap(ci) ? cod::decrypt_client_base(ReadMem, &ctx, base, peb, ci) : 0;
-		const auto bb = cod::decrypt_bone_base(ReadMem, &ctx, base, peb);
-		const auto rd = cod::get_refdef_ptr(ReadMem, &ctx, base);
-		Log("[%d] peb-mode=%d client_info=0x%llX%s client_base=0x%llX%s bone_base=0x%llX%s refdef=0x%llX%s", i, mode,
-			(unsigned long long)ci, cod::is_heap(ci) ? "" : " (!)",
-			(unsigned long long)cb2, cod::is_heap(cb2) ? "" : " (!)",
-			(unsigned long long)bb, cod::is_heap(bb) ? "" : " (!)",
-			(unsigned long long)rd, cod::is_heap(rd) ? "" : " (!)");
-		if (cod::is_heap(rd)) {
-			const auto r = cod::rd<cod::RefDef>(ReadMem, &ctx, rd);
-			Log("    refdef: %dx%d fov=%.3f/%.3f", r.width, r.height, r.fov.x, r.fov.y);
-		}
-		const auto camPtr = cod::rd<std::uint64_t>(ReadMem, &ctx, base + cod::camera::base);
-		const auto cam = cod::read_camera_pos(ReadMem, &ctx, camPtr);
-		const auto ang = cod::read_camera_angles(ReadMem, &ctx, camPtr);
-		Log("    camera: pos=(%.1f %.1f %.1f) angles=(%.1f %.1f) ptr=0x%llX",
-			cam.x, cam.y, cam.z, ang.x, ang.y, (unsigned long long)camPtr);
-		DumpPlayers(ctx, base, ci, cb2, cam, tracker);
-		Sleep(1000);
-	}
-	// --- DELTA-SCANNER: liest Slots 2x mit Pause, findet was sich AENDERT (=Position) ---
-	{
-		const auto ci = cod::decrypt_client_info(ReadMem, &ctx, base, peb);
-		const auto cb = ci && cod::is_heap(ci) ? cod::decrypt_client_base(ReadMem, &ctx, base, peb, ci) : 0;
-		if (!cod::is_heap(cb)) { Log("[DELTA] client_base ungueltig"); goto done; }
+    g_hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+        L"ZintixOverlay", L"", WS_POPUP,
+        0, 0, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!g_hwnd) return false;
 
-		// Teste mehrere struct sizes
-		const uint32_t sizes_to_try[] = { 0x2EE0, 0x3080, 0x3058, 0x2D48 };
-		for (uint32_t ps : sizes_to_try) {
-			Log("\n=== DELTA-SCAN struct_size=0x%X ===", ps);
+    SetLayeredWindowAttributes(g_hwnd, RGB(0, 0, 0), 255, LWA_ALPHA);
+    MARGINS margins = { -1 };
+    DwmExtendFrameIntoClientArea(g_hwnd, &margins);
 
-			// Snapshot 1
-			Log("[DELTA] Snapshot 1...");
-			std::vector<std::vector<uint8_t>> snap1(155);
-			for (int s = 0; s < 155; s++) {
-				snap1[s].resize(ps, 0);
-				ReadMem(&ctx, cb + (uint64_t)s * ps, snap1[s].data(), ps);
-			}
+    // streamproof: SetWindowDisplayAffinity wenn verfuegbar
+    if (zx::b_overlay_streamproof) {
+        typedef BOOL(WINAPI* SWDA)(HWND, DWORD);
+        auto fn = (SWDA)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowDisplayAffinity");
+        if (fn) fn(g_hwnd, 0x11); // WDA_EXCLUDEFROMCAPTURE
+    }
 
-			// Warte 3 Sekunden
-			Log("[DELTA] Warte 3 Sekunden (Spieler bewegen sich)...");
-			Sleep(3000);
+    // DirectX 11
+    DXGI_SWAP_CHAIN_DESC sd{};
+    sd.BufferCount = 1;
+    sd.BufferDesc.Width = w;
+    sd.BufferDesc.Height = h;
+    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferDesc.RefreshRate.Numerator = 0;
+    sd.BufferDesc.RefreshRate.Denominator = 1;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = g_hwnd;
+    sd.SampleDesc.Count = 1;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
-			// Snapshot 2
-			Log("[DELTA] Snapshot 2...");
-			std::vector<std::vector<uint8_t>> snap2(155);
-			for (int s = 0; s < 155; s++) {
-				snap2[s].resize(ps, 0);
-				ReadMem(&ctx, cb + (uint64_t)s * ps, snap2[s].data(), ps);
-			}
+    D3D_FEATURE_LEVEL fl;
+    if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+        nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_device, &fl, &g_devctx)))
+        return false;
 
-			// Vergleiche: finde Offsets wo sich float3-Werte geaendert haben
-			std::map<uint32_t, int> pos_changes;  // offset -> wie viele slots hatten float3-Aenderung
-			std::map<uint32_t, int> stable_small;  // offset -> wie viele slots haben stabile kleine ints (team)
-			std::map<uint32_t, int> is_one;        // offset -> wie viele slots haben int32==1 (valid)
-			int active_slots = 0;
+    ID3D11Texture2D* back = nullptr;
+    g_swap->GetBuffer(0, IID_PPV_ARGS(&back));
+    g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
+    back->Release();
 
-			for (int s = 0; s < 155; s++) {
-				// Slot hat Daten?
-				bool has1 = false, has2 = false;
-				for (uint32_t i = 0; i < ps && i < 0x200; i += 8) {
-					if (*(uint64_t*)&snap1[s][i] != 0) has1 = true;
-					if (*(uint64_t*)&snap2[s][i] != 0) has2 = true;
-				}
-				if (!has1 || !has2) continue;
-				active_slots++;
+    ShowWindow(g_hwnd, SW_SHOW);
+    UpdateWindow(g_hwnd);
+    return true;
+}
 
-				for (uint32_t off = 0; off + 12 < ps; off += 4) {
-					// POS: float3 die sich zwischen Snapshots geaendert hat
-					float f1x = *(float*)&snap1[s][off], f1y = *(float*)&snap1[s][off+4], f1z = *(float*)&snap1[s][off+8];
-					float f2x = *(float*)&snap2[s][off], f2y = *(float*)&snap2[s][off+4], f2z = *(float*)&snap2[s][off+8];
-					bool plaus1 = f1x > -20000 && f1x < 20000 && f1y > -20000 && f1y < 20000 && f1z > -2000 && f1z < 2000 && f1x == f1x && f1y == f1y;
-					bool plaus2 = f2x > -20000 && f2x < 20000 && f2y > -20000 && f2y < 20000 && f2z > -2000 && f2z < 2000 && f2x == f2x && f2y == f2y;
-					bool changed = (f1x != f2x || f1y != f2y || f1z != f2z);
-					if (plaus1 && plaus2 && changed && (f1x != 0 || f1y != 0)) {
-						pos_changes[off]++;
-					}
+// --- ESP state updaten ---
+void update_esp()
+{
+    g_state.fn = ReadMem;
+    g_state.ctx = &g_ctx;
+    g_state.base = g_base;
+    g_state.peb = g_peb;
+    g_state.tracker = &g_tracker;
+    esp::update_state(g_state);
+}
 
-					// TEAM: int32 gleich in beiden Snapshots, Wert 1-200
-					int32_t i1 = *(int32_t*)&snap1[s][off], i2 = *(int32_t*)&snap2[s][off];
-					if (i1 == i2 && i1 >= 1 && i1 <= 200) stable_small[off]++;
+// --- Aimbot ausfuehren ---
+void run_aimbot()
+{
+    if (!zx::b_aimbot || !g_state.valid) return;
+    if (!(GetAsyncKeyState(aim::aim_vk()) & 0x8000)) return;
 
-					// VALID: int32 == 1 in beiden
-					if (i1 == 1 && i2 == 1) is_one[off]++;
-				}
-			}
-			Log("[DELTA] %d aktive Slots", active_slots);
+    const auto target = aim::find_target(g_state);
+    if (target.slot < 0) return;
 
-			// POS: Offsets sortiert nach Anzahl Aenderungen
-			Log("\n--- pos (float3 die sich AENDERT) ---");
-			std::vector<std::pair<int, uint32_t>> pos_sorted;
-			for (auto& [off, cnt] : pos_changes) if (cnt >= 2) pos_sorted.push_back({cnt, off});
-			std::sort(pos_sorted.begin(), pos_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
-			for (int i = 0; i < 15 && i < (int)pos_sorted.size(); i++) {
-				uint32_t o = pos_sorted[i].second;
-				float ex = *(float*)&snap2[0][o], ey = *(float*)&snap2[0][o+4], ez = *(float*)&snap2[0][o+8];
-				Log("  0x%04X  (%d/%d changed)  val=(%.1f, %.1f, %.1f)", o, pos_sorted[i].first, active_slots, ex, ey, ez);
-			}
+    // delta zum fadenkreuz
+    const float cx = static_cast<float>(g_state.refdef.width) * 0.5f;
+    const float cy = static_cast<float>(g_state.refdef.height) * 0.5f;
+    float dx = target.screen_x - cx;
+    float dy = target.screen_y - cy;
 
-			// TEAM
-			Log("\n--- team (stabil 1-200) ---");
-			std::vector<std::pair<int, uint32_t>> team_sorted;
-			for (auto& [off, cnt] : stable_small) if (cnt >= 3 && cnt < active_slots) team_sorted.push_back({cnt, off});
-			std::sort(team_sorted.begin(), team_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
-			for (int i = 0; i < 10 && i < (int)team_sorted.size(); i++) {
-				int32_t ex = *(int32_t*)&snap2[0][team_sorted[i].second];
-				Log("  0x%04X  (%d/%d)  val=%d", team_sorted[i].second, team_sorted[i].first, active_slots, ex);
-			}
+    // smoothing
+    const float smooth = static_cast<float>(zx::i_smooth) * 0.01f;
+    if (smooth > 0.01f) {
+        const float factor = 1.0f / (1.0f + smooth * 10.0f);
+        dx *= factor;
+        dy *= factor;
+    }
 
-			// VALID
-			Log("\n--- valid (==1 stabil) ---");
-			std::vector<std::pair<int, uint32_t>> valid_sorted;
-			for (auto& [off, cnt] : is_one) if (cnt >= 3) valid_sorted.push_back({cnt, off});
-			std::sort(valid_sorted.begin(), valid_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
-			for (int i = 0; i < 10 && i < (int)valid_sorted.size(); i++)
-				Log("  0x%04X  (%d/%d)", valid_sorted[i].second, valid_sorted[i].first, active_slots);
+    // aim speed
+    const float speed = static_cast<float>(zx::i_aimspeed) * 0.01f;
+    dx *= speed;
+    dy *= speed;
 
-			// Zusammenfassung
-			Log("\n=== ERGEBNIS size=0x%X ===", ps);
-			if (!pos_sorted.empty()) Log("player::pos    = 0x%04X  (%d slots bewegt)", pos_sorted[0].second, pos_sorted[0].first);
-			else Log("player::pos    = NICHT GEFUNDEN (niemand bewegt sich?)");
-			if (!team_sorted.empty()) Log("player::team   = 0x%04X  (%d slots)", team_sorted[0].second, team_sorted[0].first);
-			if (!valid_sorted.empty()) Log("player::valid  = 0x%04X  (%d slots)", valid_sorted[0].second, valid_sorted[0].first);
+    // an device senden
+    aim::g_device_instance.move(static_cast<int>(dx), static_cast<int>(dy));
+}
 
-			// Wenn pos gefunden, diesen Size nehmen und aufhoeren
-			if (!pos_sorted.empty() && pos_sorted[0].first >= 5) {
-				Log("\n[+] Struct size 0x%X sieht gut aus, breche ab.", ps);
-				break;
-			}
-		}
-	}
-	done:
+// --- Main ---
+int main(int, char**)
+{
+    // Aufloesung bestimmen
+    const int screen_w = GetSystemMetrics(SM_CXSCREEN);
+    const int screen_h = GetSystemMetrics(SM_CYSCREEN);
 
-	Log("Fertig. Bitte cod-probe.log schicken.");
-	VMMDLL_Close(ctx.h);
-	if (g_log) { fclose(g_log); g_log = nullptr; }
-	return 0;
+    // DMA verbinden (im Hintergrund weiterversuchen wenn Spiel nicht laeuft)
+    std::thread dma_thread([] {
+        while (g_running) {
+            if (zx::i_dma_state != 2) {
+                dma_connect("cod.exe");
+            }
+            Sleep(zx::i_dma_retry * 1000);
+        }
+    });
+    dma_thread.detach();
+
+    // Overlay
+    if (!create_overlay(screen_w, screen_h)) {
+        MessageBoxW(nullptr, L"Overlay konnte nicht erstellt werden", L"Zintix", MB_ICONERROR);
+        return 1;
+    }
+
+    // ImGui
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr; // kein ini-file
+    ImGui_ImplWin32_Init(g_hwnd);
+    ImGui_ImplDX11_Init(g_device, g_devctx);
+    zx::ApplyStyle();
+
+    // Aim device verbinden
+    std::thread aim_thread([] {
+        while (g_running) {
+            if (zx::i_aimdev != 4 && zx::i_aimdev_state != 2) {
+                zx::i_aimdev_state = 1;
+                const int baud = aim::baud_from_index(zx::i_aimdev_baud);
+                if (aim::g_device_instance.open(zx::s_aimdev_port, baud))
+                    zx::i_aimdev_state = 2;
+                else
+                    zx::i_aimdev_state = 0;
+            }
+            Sleep(3000);
+        }
+    });
+    aim_thread.detach();
+
+    // Config sync starten
+    cfgsync::start();
+
+    // Main loop
+    MSG msg{};
+    while (g_running) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) { g_running = false; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (!g_running) break;
+
+        // Menu toggle: INSERT
+        if (GetAsyncKeyState(zx::key_menu) & 1) {
+            g_menu_open = !g_menu_open;
+            // click-through toggle
+            LONG style = GetWindowLongW(g_hwnd, GWL_EXSTYLE);
+            if (g_menu_open)
+                style &= ~WS_EX_TRANSPARENT;
+            else
+                style |= WS_EX_TRANSPARENT;
+            SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
+        }
+
+        // ESP state updaten
+        if (zx::i_dma_state == 2) {
+            update_esp();
+            run_aimbot();
+        }
+
+        // Render
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+
+        // ESP zeichnen (immer, auch wenn menu offen)
+        if (g_state.valid) {
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(static_cast<float>(screen_w), static_cast<float>(screen_h)));
+            ImGui::Begin("##esp", nullptr,
+                ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            esp::render_frame(g_state, dl);
+
+            // watermark
+            if (zx::b_watermark)
+                esp::draw_text_shadow(dl, 10.0f, 10.0f, IM_COL32(47, 155, 255, 180), "ZINTIX");
+            if (zx::b_show_fps) {
+                char fps_buf[16];
+                snprintf(fps_buf, sizeof(fps_buf), "%.0f FPS", io.Framerate);
+                esp::draw_text_shadow(dl, 10.0f, 28.0f, IM_COL32(180, 180, 180, 180), fps_buf);
+            }
+            ImGui::End();
+        }
+
+        // Menu
+        if (g_menu_open) {
+            zx::Render();
+        }
+
+        ImGui::Render();
+        const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        g_devctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+        g_devctx->ClearRenderTargetView(g_rtv, clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        g_swap->Present(zx::b_vsync ? 1 : 0, 0);
+
+        // frame limiter
+        if (!zx::b_vsync && zx::i_fps > 0) {
+            Sleep(1000 / zx::i_fps);
+        }
+    }
+
+    // cleanup
+    cfgsync::stop();
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    if (g_rtv) g_rtv->Release();
+    if (g_swap) g_swap->Release();
+    if (g_devctx) g_devctx->Release();
+    if (g_device) g_device->Release();
+    if (g_ctx.h) VMMDLL_Close(g_ctx.h);
+    DestroyWindow(g_hwnd);
+    return 0;
 }

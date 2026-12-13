@@ -253,14 +253,7 @@ namespace zx {
     }
     inline void MultiCombo(const char* label, bool* v, const char* const items[], int n, const char* tip = nullptr) {
         char pv[128] = "";
-        size_t pos = 0;
-        for (int i = 0; i < n && pos < sizeof(pv) - 1; i++) {
-            if (!v[i]) continue;
-            if (pos > 0 && pos + 2 < sizeof(pv) - 1) { pv[pos++] = ','; pv[pos++] = ' '; pv[pos] = '\0'; }
-            const size_t left = sizeof(pv) - 1 - pos, len = strlen(items[i]);
-            const size_t cp = len < left ? len : left;
-            memcpy(pv + pos, items[i], cp); pos += cp; pv[pos] = '\0';
-        }
+        for (int i = 0; i < n; i++) if (v[i]) { if (pv[0]) strncat(pv, ", ", sizeof(pv) - strlen(pv) - 1); strncat(pv, items[i], sizeof(pv) - strlen(pv) - 1); }
         const float w = ImGui::GetContentRegionAvail().x * 0.46f;
         Label(label); RightAlign(w); ImGui::SetNextItemWidth(w); ImGui::PushID(label);
         if (ImGui::BeginCombo("##v", pv[0] ? pv : "Keine")) {
@@ -298,15 +291,14 @@ namespace zx {
         snprintf(b, sizeof(b), "0x%02X", vk); return b;
     }
     inline bool Keybind(const char* label, int* vk, const char* tip = nullptr) {
-        static ImGuiID waiting_id = 0;
-        const ImGuiID cur_id = ImGui::GetID(label);
-        const bool wait = waiting_id == cur_id;
+        static const char* waiting = nullptr;
+        const bool wait = waiting == label;
         const char* txt = wait ? "..." : KeyName(*vk);
         const float w = ImGui::CalcTextSize(txt).x + 26.0f;
         Label(label); RightAlign(w); ImGui::PushID(label);
-        if (ImGui::Button(txt, ImVec2(w, 0.0f))) { waiting_id = cur_id; for (int k = 1; k < 0xFF; k++) GetAsyncKeyState(k); }
+        if (ImGui::Button(txt, ImVec2(w, 0.0f))) { waiting = label; for (int k = 1; k < 0xFF; k++) GetAsyncKeyState(k); }
         ImGui::PopID(); Tip(tip);
-        if (wait) for (int k = 0x02; k < 0xFF; k++) if (GetAsyncKeyState(k) & 1) { if (k != 0x1B) *vk = k; waiting_id = 0; return true; }
+        if (wait) for (int k = 0x02; k < 0xFF; k++) if (GetAsyncKeyState(k) & 1) { if (k != 0x1B) *vk = k; waiting = nullptr; return true; }
         return false;
     }
     inline bool Input(const char* label, char* buf, size_t size, const char* tip = nullptr) {
