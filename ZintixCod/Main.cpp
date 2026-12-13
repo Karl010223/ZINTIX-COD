@@ -207,13 +207,15 @@ void update_esp()
     DWORD now = GetTickCount();
     if (now - last_print > 2000) {
         last_print = now;
-        printf("[ESP] valid=%d ci=0x%llX cb=0x%llX bone=0x%llX cam=(%.0f,%.0f,%.0f) local=%d team=%d\n",
+        printf("[ESP] valid=%d ci=0x%llX cb=0x%llX cam=(%.0f,%.0f,%.0f) local=%d team=%d refdef=%dx%d fov=(%.2f,%.2f) ax0=(%.3f,%.3f,%.3f)\n",
             g_state.valid,
             (unsigned long long)g_state.client_info,
             (unsigned long long)g_state.client_base,
-            (unsigned long long)g_state.bone_base,
             g_state.camera.x, g_state.camera.y, g_state.camera.z,
-            g_state.local_index, g_state.local_team);
+            g_state.local_index, g_state.local_team,
+            g_state.refdef.width, g_state.refdef.height,
+            g_state.refdef.fov.x, g_state.refdef.fov.y,
+            g_state.refdef.axis[0].x, g_state.refdef.axis[0].y, g_state.refdef.axis[0].z);
     }
 }
 

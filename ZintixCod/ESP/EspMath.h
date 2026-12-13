@@ -45,6 +45,36 @@ inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
 	return true;
 }
 
+// W2S mit expliziter Camera-Position als Origin (statt RefDef axis[0]).
+// RefDef axis[0..2] sind die 3 Blick-Achsen (forward, right, up),
+// NICHT viewOrigin + forward + right wie bei manchen Engines.
+// Die Camera-Position kommt aus camera_base + 0x20C.
+inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
+{
+	const cod::Vec3& forward = ref.axis[0];
+	const cod::Vec3& right   = ref.axis[1];
+	const cod::Vec3& up      = ref.axis[2];
+
+	const cod::Vec3 d = {
+		world.x - cam.x,
+		world.y - cam.y,
+		world.z - cam.z
+	};
+
+	const float dot_fwd = d.x * forward.x + d.y * forward.y + d.z * forward.z;
+	if (dot_fwd < 0.1f) return false;
+
+	const float dot_right = d.x * right.x + d.y * right.y + d.z * right.z;
+	const float dot_up    = d.x * up.x    + d.y * up.y    + d.z * up.z;
+
+	const float cx = static_cast<float>(ref.width)  * 0.5f;
+	const float cy = static_cast<float>(ref.height) * 0.5f;
+
+	out.x = cx + dot_right * (cx / (ref.fov.x * dot_fwd));
+	out.y = cy - dot_up    * (cy / (ref.fov.y * dot_fwd));
+	return true;
+}
+
 // bone-position aus bone_base lesen.
 // validiert jeden schritt und gibt 0/0/0 zurueck wenn irgendwas nicht stimmt.
 // fallback: wenn bone-daten unplausibel sind, wird player_pos + hoehe benutzt.

@@ -101,9 +101,12 @@ inline AimTarget find_target(const esp::EspState& s)
 	const float cx = static_cast<float>(s.refdef.width)  * 0.5f;
 	const float cy = static_cast<float>(s.refdef.height) * 0.5f;
 	const float fov_px = static_cast<float>(zx::i_aim_fov) / 360.0f
-		* static_cast<float>(s.refdef.width); // grobe fov-pixel
+		* static_cast<float>(s.refdef.width);
 	const std::uint64_t now = GetTickCount64();
 	const int bone_id = target_bone();
+
+	// name_array einmal lesen
+	const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
 
 	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
 		if (slot == s.local_index) continue;
@@ -111,10 +114,9 @@ inline AimTarget find_target(const esp::EspState& s)
 		const std::uint64_t p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
 		if (!cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::valid)) continue;
 
-		// name_array via Global-Pointer + name_index
-		const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
+		// name_entry via name_index
 		const auto name_idx = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
-		const std::uint64_t ne = (cod::is_heap(na_base) && name_idx >= 0)
+		const std::uint64_t ne = (cod::is_heap(na_base) && name_idx >= 0 && name_idx < 1000)
 			? na_base + static_cast<std::uint64_t>(name_idx) * cod::name_array::size : 0;
 		const int alive = ne ? cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_alive) : 1;
 		if (alive == 0) continue;
@@ -123,28 +125,27 @@ inline AimTarget find_target(const esp::EspState& s)
 		const auto team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
 		if (team == s.local_team && team != 0 && zx::b_ignore_team) continue;
 
-		// position
+		// position: pos ist ein POINTER
 		const auto pos_ptr = cod::rd<std::uint64_t>(s.fn, s.ctx, p + cod::player::pos);
-		const auto pos_direct = cod::rd<cod::Vec3>(s.fn, s.ctx, p + cod::player::pos);
-		cod::Vec3 pos_ind{};
+		cod::Vec3 pos{};
 		if (cod::is_heap(pos_ptr))
-			pos_ind = cod::rd<cod::Vec3>(s.fn, s.ctx, pos_ptr + cod::player::pos_data);
-		const cod::Vec3& pos = cod::plausible_pos(pos_ind) ? pos_ind : pos_direct;
+			pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pos_ptr + cod::player::pos_data);
 		if (!cod::plausible_pos(pos)) continue;
 
 		const float wdist = cod::dist_m(s.camera, pos);
 		if (wdist > static_cast<float>(zx::i_maxdist)) continue;
 
-		// vis-check
-		const bool vis = esp::is_visible(s.fn, s.ctx, s.client_info, slot);
-		if (zx::b_vischeck && !vis) continue;
+		// vis-check (visible_client_bits Offset unverifiziert — vorerst immer true)
+		const bool vis = true; // esp::is_visible(s.fn, s.ctx, s.client_info, slot);
 
-		// bone-position
+		// ziel-position: pos + hoehe fuer gewaehlten knochen (stance nicht verfuegbar)
 		cod::Vec3 bone_pos = pos;
-		bone_pos.z += esp::stance_height(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::stance));
-		if (cod::is_heap(s.bone_base)) {
-			const cod::Vec3 bp = esp::get_bone_pos(s.fn, s.ctx, s.bone_base, slot, bone_id, pos);
-			if (cod::plausible_pos(bp)) bone_pos = bp;
+		switch (bone_id) {
+			case cod::bone::head:   bone_pos.z += 70.0f; break;
+			case cod::bone::neck:   bone_pos.z += 63.0f; break;
+			case cod::bone::chest:  bone_pos.z += 49.0f; break;
+			case cod::bone::pelvis: bone_pos.z += 28.0f; break;
+			default:                bone_pos.z += 49.0f; break;
 		}
 
 		// prediction
@@ -159,9 +160,9 @@ inline AimTarget find_target(const esp::EspState& s)
 			target_pos.z += vel.z * pred_time;
 		}
 
-		// W2S
+		// W2S mit camera als origin
 		esp::Vec2i sp{};
-		if (!esp::w2s(s.refdef, target_pos, sp)) continue;
+		if (!esp::w2s_cam(s.refdef, s.camera, target_pos, sp)) continue;
 
 		const float d2c = std::sqrt((sp.x - cx) * (sp.x - cx) + (sp.y - cy) * (sp.y - cy));
 		if (d2c > fov_px) continue; // ausserhalb des aim-fov
