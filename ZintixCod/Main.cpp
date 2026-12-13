@@ -202,20 +202,44 @@ void update_esp()
     g_state.tracker = &g_tracker;
     esp::update_state(g_state);
 
-    // Debug: einmal pro Sekunde
+    // Debug: alle 3 Sekunden
     static DWORD last_print = 0;
     DWORD now = GetTickCount();
-    if (now - last_print > 2000) {
+    if (now - last_print > 3000) {
         last_print = now;
-        printf("[ESP] valid=%d ci=0x%llX cb=0x%llX cam=(%.0f,%.0f,%.0f) local=%d team=%d refdef=%dx%d fov=(%.2f,%.2f) ax0=(%.3f,%.3f,%.3f)\n",
+        printf("[ESP] valid=%d cam=(%.0f,%.0f,%.0f) local=%d team=%d fov=(%.2f,%.2f) ax0=(%.3f,%.3f,%.3f)\n",
             g_state.valid,
-            (unsigned long long)g_state.client_info,
-            (unsigned long long)g_state.client_base,
             g_state.camera.x, g_state.camera.y, g_state.camera.z,
             g_state.local_index, g_state.local_team,
-            g_state.refdef.width, g_state.refdef.height,
             g_state.refdef.fov.x, g_state.refdef.fov.y,
             g_state.refdef.axis[0].x, g_state.refdef.axis[0].y, g_state.refdef.axis[0].z);
+
+        // Erste 5 valide Spieler loggen
+        if (g_state.valid && g_state.client_base) {
+            int shown = 0;
+            for (int s = 0; s < 155 && shown < 5; ++s) {
+                if (s == g_state.local_index) continue;
+                const auto p = g_state.client_base + static_cast<std::uint64_t>(s) * cod::player::size;
+                const auto v = cod::rd<std::uint8_t>(ReadMem, &g_ctx, p + cod::player::valid);
+                if (!v) continue;
+                const auto t = cod::rd<std::uint8_t>(ReadMem, &g_ctx, p + cod::player::team);
+                const auto pp = cod::rd<std::uint64_t>(ReadMem, &g_ctx, p + cod::player::pos);
+                cod::Vec3 pos{};
+                if (cod::is_heap(pp))
+                    pos = cod::rd<cod::Vec3>(ReadMem, &g_ctx, pp + cod::player::pos_data);
+                const float dist = cod::plausible_pos(pos) ? cod::dist_m(g_state.camera, pos) : -1;
+                // W2S test
+                esp::Vec2i scr{};
+                bool onscreen = false;
+                if (cod::plausible_pos(pos))
+                    onscreen = esp::w2s_cam(g_state.refdef, g_state.camera, pos, scr);
+                printf("  [%d] team=%d pos=(%.0f,%.0f,%.0f) dist=%.0fm w2s=%s scr=(%.0f,%.0f)\n",
+                    s, t, pos.x, pos.y, pos.z, dist,
+                    onscreen ? "OK" : "FAIL", scr.x, scr.y);
+                ++shown;
+            }
+            if (shown == 0) printf("  (keine validen Spieler gefunden)\n");
+        }
     }
 }
 
