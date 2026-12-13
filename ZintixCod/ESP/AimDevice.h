@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
-#include "MakcuSimple.h"
+// MakcuSimple.h wird aus Main.cpp included (Input/MakcuSimple.h)
 
 namespace zx {
 	extern int   i_aimdev;        // 0=KMBox B+, 1=KMBox Net, 2=Makcu, 3=Arduino, 4=Keins, 5=Makcu Controller
