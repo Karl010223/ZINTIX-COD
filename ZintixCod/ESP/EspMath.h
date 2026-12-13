@@ -45,15 +45,20 @@ inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
 	return true;
 }
 
-// W2S mit expliziter Camera-Position als Origin (statt RefDef axis[0]).
-// RefDef axis[0..2] sind die 3 Blick-Achsen (forward, right, up),
-// NICHT viewOrigin + forward + right wie bei manchen Engines.
-// Die Camera-Position kommt aus camera_base + 0x20C.
+// W2S mit expliziter Camera-Position als Origin.
+// axis[0] = forward, axis[1] = right. UP wird BERECHNET (cross product),
+// weil axis[2] im RefDef Muell liest (falscher Offset oder Padding).
 inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
 {
 	const cod::Vec3& forward = ref.axis[0];
 	const cod::Vec3& right   = ref.axis[1];
-	const cod::Vec3& up      = ref.axis[2];
+
+	// UP = forward x right (BERECHNET, nicht aus Speicher!)
+	const cod::Vec3 up = {
+		forward.y * right.z - forward.z * right.y,
+		forward.z * right.x - forward.x * right.z,
+		forward.x * right.y - forward.y * right.x
+	};
 
 	const cod::Vec3 d = {
 		world.x - cam.x,
@@ -72,6 +77,11 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 
 	out.x = cx + dot_right * (cx / (ref.fov.x * dot_fwd));
 	out.y = cy - dot_up    * (cy / (ref.fov.y * dot_fwd));
+
+	// screen bounds check: ausserhalb = nicht zeichnen
+	if (out.x < -500 || out.x > ref.width + 500 || out.y < -500 || out.y > ref.height + 500)
+		return false;
+
 	return true;
 }
 
