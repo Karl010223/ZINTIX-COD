@@ -401,9 +401,10 @@ int main(int, char**)
         }
         ImGui::GetIO().MouseDrawCursor = g_menu_open;
 
-        // ESP updaten
+        // ESP updaten: State + Player-Cache (rate-limited auf 20Hz intern)
         if (zx::i_dma_state == 2 && g_base && g_peb) {
-            update_esp();
+            update_esp();              // decrypt, refdef, camera (~10 DMA reads)
+            esp::update_players(g_state); // player cache (~1000 reads, aber nur 20Hz)
             run_aimbot();
         }
 

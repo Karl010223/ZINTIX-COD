@@ -273,6 +273,22 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 	dl->AddCircleFilled(ImVec2(radar_x + rx, radar_y + ry), vis ? 4.0f : 3.0f, col);
 }
 
+// --- Player-Cache: einmal lesen, viele Frames zeichnen ---
+
+struct CachedPlayer {
+	bool          active = false;
+	int           team = 0;
+	cod::Vec3     pos{};
+	float         dist = 0;
+	int           health = 100;
+	char          name[37] = {};
+	bool          visible = false;
+};
+
+inline CachedPlayer g_players[cod::kMaxSlots]{};
+inline int g_player_count = 0; // anzahl aktiver spieler
+inline DWORD g_last_player_update = 0;
+
 // --- state (muss vor render-funktionen stehen) ---
 
 struct EspState {
@@ -360,6 +376,61 @@ inline void update_state(EspState& s)
 	}
 
 	s.valid = true;
+}
+
+// Player-Cache updaten: alle Spieler einmal lesen (nur alle ~50ms aufrufen!)
+inline void update_players(const EspState& s)
+{
+	if (!s.valid) return;
+	const DWORD now = GetTickCount();
+	if (now - g_last_player_update < 50) return; // max 20Hz
+	g_last_player_update = now;
+
+	// name_array einmal lesen
+	const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
+
+	g_player_count = 0;
+	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
+		auto& cp = g_players[slot];
+		cp.active = false;
+
+		if (slot == s.local_index) continue;
+
+		const std::uint64_t p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
+		if (!cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::valid)) continue;
+
+		// team
+		cp.team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
+		const bool is_tm = (cp.team == s.local_team && cp.team != 0);
+		if (is_tm && zx::b_ignore_team) continue;
+
+		// position
+		const auto pos_ptr = cod::rd<std::uint64_t>(s.fn, s.ctx, p + cod::player::pos);
+		if (!cod::is_heap(pos_ptr)) continue;
+		cp.pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pos_ptr + cod::player::pos_data);
+		if (!cod::plausible_pos(cp.pos)) continue;
+
+		cp.dist = cod::dist_m(s.camera, cp.pos);
+		if (cp.dist > static_cast<float>(zx::i_espdist) || cp.dist < 1.0f) continue;
+
+		// health + name aus name_array
+		cp.health = 100;
+		cp.name[0] = '\0';
+		if (cod::is_heap(na_base)) {
+			const auto ni = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
+			if (ni >= 0 && ni < 1000) {
+				const auto ne = na_base + static_cast<std::uint64_t>(ni) * cod::name_array::size;
+				cp.health = cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health);
+				if (cp.health < 0 || cp.health > 250) cp.health = 100;
+				s.fn(s.ctx, ne + cod::name_array::entry_name, cp.name, 36);
+				for (char& c : cp.name) if (c && (c < 32 || c > 126)) c = '?';
+			}
+		}
+
+		cp.visible = true; // vischeck deaktiviert
+		cp.active = true;
+		++g_player_count;
+	}
 }
 
 // forward-declare fuer render_world
@@ -555,13 +626,12 @@ inline void render_entities(const EspState& s, ImDrawList* dl)
 	}
 }
 
-// --- haupt-render: alle spieler ---
+// --- haupt-render: aus Cache zeichnen (KEINE DMA-Reads!) ---
 
 inline void render_players(const EspState& s, ImDrawList* dl)
 {
 	if (!s.valid || !zx::b_esp) return;
 
-	const std::uint64_t now = GetTickCount64();
 	const float screen_cx = static_cast<float>(s.refdef.width)  * 0.5f;
 	const float screen_cy = static_cast<float>(s.refdef.height) * 0.5f;
 
@@ -572,130 +642,64 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 	if (zx::b_radar)
 		draw_radar_bg(dl, radar_x, radar_y, radar_r);
 
-	// fov-kreis
 	draw_fov_circle(dl, s.refdef);
 
-	// name_array einmal pro frame lesen (nicht pro spieler!)
-	const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
-
-	// debug-zaehler
-	int dbg_valid = 0, dbg_pos = 0, dbg_w2s = 0, dbg_drawn = 0;
+	int drawn = 0;
 
 	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
-		if (slot == s.local_index) continue;
+		const auto& cp = g_players[slot];
+		if (!cp.active) continue;
 
-		const std::uint64_t p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
+		// farbe
+		const bool is_tm = (cp.team == s.local_team && cp.team != 0);
+		const float* base_col = is_tm ? zx::col_team : (cp.visible ? zx::col_visible : zx::col_hidden);
+		const ImU32 box_col = col4(base_col);
 
-		// valid check (1 byte!)
-		if (!cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::valid)) {
-			if (s.tracker) s.tracker->Forget(slot);
-			continue;
-		}
-		++dbg_valid;
+		// box-hoehe: 70 zoll stehend
+		cod::Vec3 head_pos = cp.pos;
+		head_pos.z += 70.0f;
 
-		// team (1 Byte!)
-		const auto team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
-		const bool is_teammate = (team == s.local_team && team != 0);
-		if (is_teammate && zx::b_ignore_team) continue;
-
-		// position: pos ist ein POINTER, lese *pos + pos_data fuer die echte vec3
-		const auto pos_ptr = cod::rd<std::uint64_t>(s.fn, s.ctx, p + cod::player::pos);
-		cod::Vec3 pos{};
-		if (cod::is_heap(pos_ptr))
-			pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pos_ptr + cod::player::pos_data);
-		if (!cod::plausible_pos(pos)) continue;
-		++dbg_pos;
-
-		const float dist = cod::dist_m(s.camera, pos);
-		if (dist > static_cast<float>(zx::i_espdist)) continue;
-		if (dist < 1.0f) continue; // zu nah = wahrscheinlich wir selbst
-
-		// server-culling: stale-erkennung
-		float alpha = 1.0f;
-		if (s.tracker) {
-			const auto info = s.tracker->Update(slot, pos, now);
-			if (info.stale) {
-				alpha = 0.3f;
-				if (info.ageMs > 10000) continue;
-			}
-		}
-
-		// sichtbarkeit (NUR wenn vischeck AN und der Offset verifiziert ist)
-		const bool vis = is_visible(s.fn, s.ctx, s.client_info, slot);
-		// vischeck: wenn an, nur sichtbare zeichnen (aber visible_client_bits ist unverifiziert!)
-		// DEAKTIVIERT bis Offset verifiziert: if (zx::b_vischeck && !vis && !is_teammate) continue;
-
-		// farbe: sichtbar = accent, nicht sichtbar = rot, team = gruen
-		const float* base_col = is_teammate ? zx::col_team : (vis ? zx::col_visible : zx::col_hidden);
-		const ImU32 box_col = col4a(base_col, alpha);
-
-		// box-hoehe: 70 zoll stehend (stance offset nicht verfuegbar)
-		const float height = 70.0f;
-
-		cod::Vec3 head_pos = pos;
-		head_pos.z += height;
-
-		// W2S: benutze CAMERA als origin, nicht refdef axis[0]
+		// W2S aus Cache-Position (kein DMA!)
 		Vec2i screen_feet{}, screen_head{};
-		if (!w2s_cam(s.refdef, s.camera, pos, screen_feet)) continue;
+		if (!w2s_cam(s.refdef, s.camera, cp.pos, screen_feet)) continue;
 		if (!w2s_cam(s.refdef, s.camera, head_pos, screen_head)) continue;
-		++dbg_w2s;
 
-		// box aus screen-koordinaten
 		const float box_h = screen_feet.y - screen_head.y;
 		if (box_h < 4.0f) continue;
 		const float box_w = box_h * 0.42f;
 		const Box2D box = { screen_head.x - box_w * 0.5f, screen_head.y, box_w, box_h, true };
 
-		++dbg_drawn;
+		++drawn;
 
 		// --- box ---
 		if (zx::b_esp_box) {
 			switch (zx::i_box_style) {
 				case 0: draw_box_2d(dl, box, box_col, zx::f_esp_thick); break;
-				case 1: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
 				default: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
 			}
 		}
 
-		// --- healthbar --- (health aus name_array)
-		// name_entry via name_index
-		std::uint64_t name_entry = 0;
-		if (cod::is_heap(na_base)) {
-			const auto name_idx = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
-			if (name_idx >= 0 && name_idx < 1000)
-				name_entry = na_base + static_cast<std::uint64_t>(name_idx) * cod::name_array::size;
+		// --- healthbar ---
+		if (zx::b_esp_health) {
+			draw_healthbar(dl, box, cp.health, 150);
 		}
 
-		if (zx::b_esp_health && name_entry) {
-			const int hp = cod::rd<std::int32_t>(s.fn, s.ctx, name_entry + cod::name_array::entry_health);
-			const int safe_hp = (hp >= 0 && hp <= 250) ? hp : 100;
-			draw_healthbar(dl, box, safe_hp, 150);
-		}
-
-		// text unter der box
 		float text_y = box.y + box.h + 2.0f;
 		const float text_x = box.x + box.w * 0.5f;
 
 		// --- name ---
-		if (zx::b_esp_name && name_entry) {
-			char name[37] = {};
-			s.fn(s.ctx, name_entry + cod::name_array::entry_name, name, 36);
-			for (char& c : name) if (c && (c < 32 || c > 126)) c = '?';
-			if (name[0]) {
-				const ImVec2 ts = ImGui::CalcTextSize(name);
-				draw_text_shadow(dl, text_x - ts.x * 0.5f, text_y, col4a(zx::b_esp_name_col, alpha), name);
-				text_y += ts.y + 1.0f;
-			}
+		if (zx::b_esp_name && cp.name[0]) {
+			const ImVec2 ts = ImGui::CalcTextSize(cp.name);
+			draw_text_shadow(dl, text_x - ts.x * 0.5f, text_y, col4(zx::b_esp_name_col), cp.name);
+			text_y += ts.y + 1.0f;
 		}
 
 		// --- distanz ---
 		if (zx::b_esp_dist) {
 			char buf[16];
-			snprintf(buf, sizeof(buf), "%.0fm", dist);
+			snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
 			const ImVec2 ts = ImGui::CalcTextSize(buf);
-			draw_text_shadow(dl, text_x - ts.x * 0.5f, text_y, col4a(zx::b_esp_dist_col, alpha), buf);
-			text_y += ts.y + 1.0f;
+			draw_text_shadow(dl, text_x - ts.x * 0.5f, text_y, col4(zx::b_esp_dist_col), buf);
 		}
 
 		// --- snaplines ---
@@ -703,25 +707,22 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 			dl->AddLine(
 				ImVec2(screen_cx, static_cast<float>(s.refdef.height)),
 				ImVec2(screen_feet.x, screen_feet.y),
-				col4a(zx::b_esp_snap_col, alpha), 1.0f);
+				col4(zx::b_esp_snap_col), 1.0f);
 		}
 
-		// --- radar dot ---
+		// --- radar ---
 		if (zx::b_radar) {
-			const ImU32 radar_col = is_teammate
-				? col4a(zx::col_team, alpha)
-				: (vis ? col4a(zx::col_visible, alpha) : col4a(zx::col_hidden, alpha));
-			draw_radar_dot(dl, s.camera, s.camera_yaw, pos,
+			draw_radar_dot(dl, s.camera, s.camera_yaw, cp.pos,
 				radar_x, radar_y, radar_r, zx::f_radar_zoom * 100.0f,
-				radar_col, vis);
+				col4(base_col), cp.visible);
 		}
 	}
 
-	// debug info unten links
+	// debug
 	{
 		char buf[64];
-		snprintf(buf, sizeof(buf), "ESP: %d valid, %d pos, %d w2s, %d drawn", dbg_valid, dbg_pos, dbg_w2s, dbg_drawn);
-		esp::draw_text_shadow(dl, 10.0f, static_cast<float>(s.refdef.height) - 20.0f, IM_COL32(255, 255, 0, 200), buf);
+		snprintf(buf, sizeof(buf), "ESP: %d cached, %d drawn", g_player_count, drawn);
+		draw_text_shadow(dl, 10.0f, static_cast<float>(s.refdef.height) - 20.0f, IM_COL32(255, 255, 0, 200), buf);
 	}
 }
 
