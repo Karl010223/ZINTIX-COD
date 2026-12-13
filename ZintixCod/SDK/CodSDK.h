@@ -34,8 +34,8 @@ struct decrypt_rva {
     inline static constexpr uintptr_t client_base_key  =         0;
     inline static constexpr uintptr_t bone_enc         =         0; // noch nicht gefunden
     inline static constexpr uintptr_t bone_key         =         0;
-    inline static constexpr uintptr_t stub_client_info =  0x94F6940; // Dumper PEB-Scanner (bytes OK: 41 57 41 56...)
-    inline static constexpr uintptr_t stub_client_base =  0x94F7730; // Dumper PEB-Scanner
+    inline static constexpr uintptr_t stub_client_info =  0xB3FD530; // Brute-Force TREFFER
+    inline static constexpr uintptr_t stub_client_base =         0; // braucht client_info als param, 2. Schritt
     inline static constexpr uintptr_t stub_bone_base   =         0; // noch nicht gefunden
 };
 
