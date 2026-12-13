@@ -266,14 +266,23 @@ int main(int, char**)
         // Menu toggle: INSERT
         if (GetAsyncKeyState(zx::key_menu) & 1) {
             g_menu_open = !g_menu_open;
-            // click-through toggle
             LONG style = GetWindowLongW(g_hwnd, GWL_EXSTYLE);
-            if (g_menu_open)
+            if (g_menu_open) {
+                // Menu offen: klickbar machen
                 style &= ~WS_EX_TRANSPARENT;
-            else
+                SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
+                SetForegroundWindow(g_hwnd);
+                SetFocus(g_hwnd);
+                SetCapture(g_hwnd);
+                ReleaseCapture();
+            } else {
+                // Menu zu: click-through
                 style |= WS_EX_TRANSPARENT;
-            SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
+                SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
+            }
         }
+        // ImGui braucht Maus-Input nur wenn Menu offen
+        ImGui::GetIO().MouseDrawCursor = g_menu_open;
 
         // ESP state updaten
         if (zx::i_dma_state == 2) {
