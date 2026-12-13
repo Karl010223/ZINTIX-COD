@@ -45,21 +45,19 @@ inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
 	return true;
 }
 
-// Standard-CoD W2S: alle 3 Achsen direkt aus RefDef, Origin separat.
-// axis[0]=forward, axis[1]=right, axis[2]=up (Standard-Layout).
-// Kann per axis_mode umgeschaltet werden falls Reihenfolge anders ist.
-inline int g_axis_mode = 0; // 0=Standard(fwd,right,up), 1=axis swap test
-
+// W2S: axis[0]=forward, axis[1]=right aus RefDef. UP = forward x right (berechnet).
+// axis[2] ist Muell (konstant, kein Unit-Vektor).
 inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
 {
-	const cod::Vec3& a0 = ref.axis[0];
-	const cod::Vec3& a1 = ref.axis[1];
-	const cod::Vec3& a2 = ref.axis[2];
+	const cod::Vec3& forward = ref.axis[0];
+	const cod::Vec3& right   = ref.axis[1];
 
-	// Standard: axis[0]=fwd, axis[1]=right, axis[2]=up
-	const cod::Vec3* forward = &a0;
-	const cod::Vec3* right   = &a1;
-	const cod::Vec3* up      = &a2;
+	// UP = forward x right
+	const cod::Vec3 up = {
+		forward.y * right.z - forward.z * right.y,
+		forward.z * right.x - forward.x * right.z,
+		forward.x * right.y - forward.y * right.x
+	};
 
 	const cod::Vec3 d = {
 		world.x - cam.x,
@@ -67,11 +65,11 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 		world.z - cam.z
 	};
 
-	const float dot_fwd = d.x * forward->x + d.y * forward->y + d.z * forward->z;
+	const float dot_fwd = d.x * forward.x + d.y * forward.y + d.z * forward.z;
 	if (dot_fwd < 0.1f) return false;
 
-	const float dot_right = d.x * right->x + d.y * right->y + d.z * right->z;
-	const float dot_up    = d.x * up->x    + d.y * up->y    + d.z * up->z;
+	const float dot_right = d.x * right.x + d.y * right.y + d.z * right.z;
+	const float dot_up    = d.x * up.x    + d.y * up.y    + d.z * up.z;
 
 	const float cx = static_cast<float>(ref.width)  * 0.5f;
 	const float cy = static_cast<float>(ref.height) * 0.5f;

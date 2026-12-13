@@ -180,25 +180,18 @@ int main(int, char**)
                 if (rd.width > 0 && rd.height > 0) g_refdef = rd;
             }
 
-            // Camera position (direkt aus camera_base, mit Sprung-Filter)
-            auto camPtr = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
-            if (cod::is_heap(camPtr)) {
-                auto cam = cod::read_camera_pos(dma_read, nullptr, camPtr);
-                if (cod::plausible_pos(cam)) {
-                    // Sprung-Filter: wenn > 500 Zoll (12m) pro Frame, verwerfen
-                    float dx = cam.x - g_local_pos.x, dy = cam.y - g_local_pos.y, dz = cam.z - g_local_pos.z;
-                    float jump = dx*dx + dy*dy + dz*dz;
-                    if (!cod::plausible_pos(g_local_pos) || jump < 500.0f*500.0f) {
-                        g_local_pos = cam; // Camera als Origin benutzen
-                    }
-                }
-            }
-
-            // Local index + team
+            // Local index + team + POSITION (als Origin!)
             g_local_idx = cod::read_local_index(dma_read, nullptr, g_ci);
             if (g_local_idx >= 0 && g_local_idx < 155) {
                 auto lp = g_cb + (std::uint64_t)g_local_idx * cod::player::size;
                 g_local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
+
+                // Origin = lokaler Spieler Position (gleicher Weg wie andere Spieler)
+                auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
+                if (cod::is_heap(pp)) {
+                    auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
+                    if (cod::plausible_pos(pos)) g_local_pos = pos;
+                }
             }
 
             // Spieler lesen (NUR 20 pro Frame fuer Speed!)
@@ -275,9 +268,7 @@ int main(int, char**)
 
         // ESP zeichnen
         if (g_esp_valid) {
-            // Benutze RefDef viewOrg als Kamera-Origin wenn plausibel (Standard CoD)
-            cod::Vec3 origin = g_local_pos;
-            if (cod::plausible_pos(g_refdef.viewOrg)) origin = g_refdef.viewOrg;
+            const cod::Vec3& origin = g_local_pos; // lokaler Spieler = Kamera-Origin
             int drawn = 0;
 
             for (int i = 0; i < 155; ++i) {
