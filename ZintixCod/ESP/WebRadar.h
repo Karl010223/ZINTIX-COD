@@ -119,16 +119,17 @@ inline void send_state(const esp::EspState& s)
 		const std::uint64_t p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
 		if (!cod::rd<std::uint32_t>(s.fn, s.ctx, p + cod::player::valid)) continue;
 
-		// alive
-		const std::uint64_t ne = s.base + cod::name_array::ptr + static_cast<std::uint64_t>(slot) * cod::name_array::size;
+		// name_array: pointer dereferenzieren, name_index statt slot
+		const std::uint64_t na_ptr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
+		const auto name_idx = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::name_array::pos);
+		if (!cod::is_heap(na_ptr) || name_idx < 0 || name_idx >= cod::kMaxSlots) continue;
+		const std::uint64_t ne = na_ptr + static_cast<std::uint64_t>(name_idx) * cod::name_array::size;
 		if (!cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_alive)) continue;
 
-		// position
+		// position: pos ist ein pointer auf vec3, kein direkter vec3
 		const auto pp = cod::rd<std::uint64_t>(s.fn, s.ctx, p + cod::player::pos);
-		const auto pd = cod::rd<cod::Vec3>(s.fn, s.ctx, p + cod::player::pos);
-		cod::Vec3 pi{};
-		if (cod::is_heap(pp)) pi = cod::rd<cod::Vec3>(s.fn, s.ctx, pp + cod::player::pos_data);
-		const cod::Vec3& pos = cod::plausible_pos(pi) ? pi : pd;
+		if (!cod::is_heap(pp)) continue;
+		const cod::Vec3 pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pp + cod::player::pos_data);
 		if (!cod::plausible_pos(pos)) continue;
 
 		const float dist = cod::dist_m(s.camera, pos);

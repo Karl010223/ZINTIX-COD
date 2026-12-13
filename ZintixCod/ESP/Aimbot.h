@@ -160,9 +160,10 @@ inline AimTarget find_target(const esp::EspState& s)
 			target_pos.z += vel.z * pred_time;
 		}
 
-		// W2S mit camera als origin
+		// W2S: gleicher origin wie ESP (local_pos bevorzugt, camera als fallback)
+		const cod::Vec3& aim_origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
 		esp::Vec2i sp{};
-		if (!esp::w2s_cam(s.refdef, s.camera, target_pos, sp)) continue;
+		if (!esp::w2s_cam(s.refdef, aim_origin, target_pos, sp)) continue;
 
 		const float d2c = std::sqrt((sp.x - cx) * (sp.x - cx) + (sp.y - cy) * (sp.y - cy));
 		if (d2c > fov_px) continue; // ausserhalb des aim-fov

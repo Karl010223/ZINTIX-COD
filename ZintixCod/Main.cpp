@@ -67,7 +67,7 @@ struct PlayerSnap {
 };
 
 struct FrameSnap {
-    PlayerSnap players[155];
+    PlayerSnap players[cod::kMaxSlots];
     int player_count;
     cod::RefDef refdef;
     cod::Vec3 cam_pos;
@@ -121,7 +121,7 @@ static void dma_thread_fn()
         // Local
         snap.local_idx = cod::read_local_index(dma_read, nullptr, ci);
         snap.local_team = 0;
-        if (snap.local_idx >= 0 && snap.local_idx < 155) {
+        if (snap.local_idx >= 0 && snap.local_idx < cod::kMaxSlots) {
             auto lp = cb + (std::uint64_t)snap.local_idx * cod::player::size;
             snap.local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
             if (!cod::plausible_pos(snap.cam_pos)) {
@@ -141,7 +141,7 @@ static void dma_thread_fn()
 
         // Spieler
         snap.player_count = 0;
-        for (int i = 0; i < 155; ++i) {
+        for (int i = 0; i < cod::kMaxSlots; ++i) {
             auto& pl = snap.players[i];
             pl.valid = false;
             if (i == snap.local_idx) continue;
@@ -258,7 +258,7 @@ static void do_aimbot(const FrameSnap& snap)
     float best_d2c = 1e9f;
     float best_sx = 0, best_sy = 0;
 
-    for (int i = 0; i < 155; ++i) {
+    for (int i = 0; i < cod::kMaxSlots; ++i) {
         const auto& pl = snap.players[i];
         if (!pl.valid) continue;
 
@@ -421,7 +421,7 @@ int main(int, char**)
             }
 
             int drawn = 0;
-            for (int i = 0; i < 155; ++i) {
+            for (int i = 0; i < cod::kMaxSlots; ++i) {
                 const auto& pl = snap.players[i];
                 if (!pl.valid) continue;
 
@@ -475,7 +475,7 @@ int main(int, char**)
             if (zx::b_radar) {
                 float rr = (float)zx::i_radar_size * 0.5f, rx = 20+rr, ry = 20+rr;
                 esp::draw_radar_bg(dl, rx, ry, rr);
-                for (int i = 0; i < 155; ++i) {
+                for (int i = 0; i < cod::kMaxSlots; ++i) {
                     if (!snap.players[i].valid) continue;
                     bool tm = snap.players[i].team == snap.local_team && snap.players[i].team != 0;
                     esp::draw_radar_dot(dl, snap.cam_pos, snap.cam_yaw, snap.players[i].pos,

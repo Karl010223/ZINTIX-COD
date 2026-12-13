@@ -80,19 +80,26 @@ inline bool verify_ed25519(const uint8_t* pub_key, const uint8_t* msg, size_t ms
     }
 
     // Ed25519 Public Key Blob: BCRYPT_ECCKEY_BLOB Header + 32 Byte Key
+    // BCRYPT_EDDSA_PUBLIC_GENERIC_MAGIC = 0x50444445 ('EDDP')
     struct {
         BCRYPT_ECCKEY_BLOB hdr;
         uint8_t key[32];
     } blob = {};
-    blob.hdr.dwMagic = 0x31504345; // BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC
+    blob.hdr.dwMagic = 0x50444445; // BCRYPT_EDDSA_PUBLIC_GENERIC_MAGIC
     blob.hdr.cbKey = 32;
     memcpy(blob.key, pub_key, 32);
 
     BCRYPT_KEY_HANDLE key_handle = nullptr;
     bool ok = false;
 
-    if (BCryptImportKeyPair(alg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &key_handle,
-        (PUCHAR)&blob, sizeof(blob), 0) == 0)
+    NTSTATUS st = BCryptImportKeyPair(alg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &key_handle,
+        (PUCHAR)&blob, sizeof(blob), 0);
+    if (st != 0) {
+        printf("[OFFSET] Ed25519 Key-Import fehlgeschlagen (0x%08lX)\n", st);
+        BCryptCloseAlgorithmProvider(alg, 0);
+        return false;
+    }
+    if (key_handle)
     {
         ok = BCryptVerifySignature(key_handle, nullptr,
             (PUCHAR)msg, (ULONG)msg_len,

@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <atomic>
 
 // forward: settings aus zintix_menu.h (globals)
 // alle inline-variablen die der renderer braucht
@@ -59,11 +60,23 @@ inline ImU32 col4(const float c[4]) { return ImGui::ColorConvertFloat4ToU32(ImVe
 inline ImU32 col4a(const float c[4], float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], c[3] * a)); }
 
 // globale kamera-position (ueberlebt einzelne fehlgeschlagene reads)
-inline cod::Vec3 g_w2s_camera{};
+// atomarer copy: render-thread liest snapshot, esp-thread schreibt per store()
+inline std::atomic<float> g_w2s_cam_x{}, g_w2s_cam_y{}, g_w2s_cam_z{};
+inline void store_w2s_camera(const cod::Vec3& c) {
+	g_w2s_cam_x.store(c.x, std::memory_order_relaxed);
+	g_w2s_cam_y.store(c.y, std::memory_order_relaxed);
+	g_w2s_cam_z.store(c.z, std::memory_order_release);
+}
+inline cod::Vec3 load_w2s_camera() {
+	float z = g_w2s_cam_z.load(std::memory_order_acquire);
+	return { g_w2s_cam_x.load(std::memory_order_relaxed),
+	         g_w2s_cam_y.load(std::memory_order_relaxed), z };
+}
 
 // w2s wrapper: 3-arg version fuer draw-funktionen die keine cam bekommen
 inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out) {
-	return w2s_cam(ref, g_w2s_camera, world, out);
+	const cod::Vec3 cam = load_w2s_camera();
+	return w2s_cam(ref, cam, world, out);
 }
 
 // vis-check: liest das bit aus visible_client_bits (1 = sichtbar fuer den lokalen spieler)
@@ -282,39 +295,6 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 	dl->AddCircleFilled(ImVec2(radar_x + rx, radar_y + ry), vis ? 4.0f : 3.0f, col);
 }
 
-// --- Player-Cache: Double-Buffer (ESP schreibt A, Render liest B, dann swap) ---
-
-struct CachedPlayer {
-	bool          active = false;
-	int           team = 0;
-	cod::Vec3     pos{};
-	float         dist = 0;
-	int           health = 100;
-	char          name[37] = {};
-	bool          visible = false;
-};
-
-// Double-Buffer: ESP schreibt in write_buf, dann swap in read_buf
-inline CachedPlayer g_players_buf[2][cod::kMaxSlots]{};
-inline int g_player_count_buf[2] = {};
-inline int g_write_idx = 0;  // ESP schreibt hier
-inline int g_read_idx = 1;   // Render liest hier
-inline std::mutex g_swap_mutex;
-inline DWORD g_last_player_update = 0;
-
-// Render benutzt diese (zeigt auf den read buffer)
-inline CachedPlayer* g_players = g_players_buf[1];
-inline int g_player_count = 0;
-
-// Nach dem Schreiben: swap buffers
-inline void swap_player_buffers() {
-	std::lock_guard<std::mutex> lock(g_swap_mutex);
-	g_read_idx = g_write_idx;
-	g_write_idx = 1 - g_write_idx;
-	g_players = g_players_buf[g_read_idx];
-	g_player_count = g_player_count_buf[g_read_idx];
-}
-
 // --- state (muss vor render-funktionen stehen) ---
 
 struct EspState {
@@ -361,7 +341,7 @@ inline void update_camera(EspState& s)
 		s.camera_yaw = cod::read_camera_angles(s.fn, s.ctx, camPtr).y;
 		// Camera pos auch lesen (fuer Fallback)
 		const auto c = cod::read_camera_pos(s.fn, s.ctx, camPtr);
-		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; g_w2s_camera = c; }
+		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; store_w2s_camera(c); }
 	}
 
 	// LOKALE SPIELERPOSITION (stabil! Springt nicht wie camera_base)
@@ -542,7 +522,8 @@ inline LootInfo classify_loot(cod::ReadFn fn, void* ctx, std::uint64_t base, std
 inline void render_world(const EspState& s, ImDrawList* dl)
 {
 	if (!zx::b_world) return;
-	const std::uint64_t loot_base = s.base + cod::loot::ptr;
+	const std::uint64_t loot_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::loot::ptr);
+	if (!cod::is_heap(loot_base)) return;
 	const float max_dist = static_cast<float>(zx::i_world_dist);
 
 	for (int i = 0; i < 4096; ++i) {
