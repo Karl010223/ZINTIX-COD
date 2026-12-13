@@ -406,6 +406,13 @@ int main(int, char**)
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
             ImDrawList* dl = ImGui::GetWindowDrawList();
 
+            // TEST: feste rote Box in der Mitte — IMMER sichtbar wenn Rendering funktioniert
+            dl->AddRect(ImVec2(screen_w/2.0f - 50, screen_h/2.0f - 70),
+                        ImVec2(screen_w/2.0f + 50, screen_h/2.0f + 70),
+                        IM_COL32(255, 0, 0, 255), 0, 0, 2.0f);
+            dl->AddText(ImVec2(screen_w/2.0f - 40, screen_h/2.0f + 75),
+                        IM_COL32(255, 0, 0, 255), "TEST BOX");
+
             // ESP
             if (g_state.valid) {
                 esp::render_frame(g_state, dl);
