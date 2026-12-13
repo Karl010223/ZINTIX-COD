@@ -301,7 +301,8 @@ struct EspState {
 	std::uint64_t client_base = 0;
 	std::uint64_t bone_base = 0;
 	cod::RefDef   refdef{};
-	cod::Vec3     camera{};
+	cod::Vec3     camera{};      // aus camera_base (kann instabil sein)
+	cod::Vec3     local_pos{};   // aus player array (stabil, fuer W2S origin)
 	float         camera_yaw = 0.0f;
 	int           local_index = -1;
 	int           local_team = 0;
@@ -314,21 +315,44 @@ inline int g_last_local_index = -1;
 inline int g_last_local_team = 0;
 inline int g_fail_count = 0;
 
-// SCHNELL: nur Camera + RefDef (~5 DMA reads, <5ms)
+// SCHNELL: Camera + RefDef + lokale Spielerposition (~10 DMA reads, <10ms)
+inline cod::Vec3 g_last_local_pos{};
+
 inline void update_camera(EspState& s)
 {
 	if (!s.fn || !s.base) return;
+
+	// RefDef (brauchen wir fuer W2S axis + fov)
 	const auto rd_ptr = cod::get_refdef_ptr(s.fn, s.ctx, s.base);
 	if (cod::is_heap(rd_ptr)) {
 		const auto rd = cod::rd<cod::RefDef>(s.fn, s.ctx, rd_ptr);
 		if (rd.width > 0 && rd.height > 0) s.refdef = rd;
 	}
+
+	// Camera angles (fuer Radar Yaw)
 	const auto camPtr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::camera::base);
 	if (cod::is_heap(camPtr)) {
+		s.camera_yaw = cod::read_camera_angles(s.fn, s.ctx, camPtr).y;
+		// Camera pos auch lesen (fuer Fallback)
 		const auto c = cod::read_camera_pos(s.fn, s.ctx, camPtr);
 		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; }
-		s.camera_yaw = cod::read_camera_angles(s.fn, s.ctx, camPtr).y;
 	}
+
+	// LOKALE SPIELERPOSITION (stabil! Springt nicht wie camera_base)
+	// Das ist unsere W2S-Origin — gleiche Lesung wie fuer andere Spieler
+	if (s.client_base && s.local_index >= 0 && s.local_index < cod::kMaxSlots) {
+		const auto lp = s.client_base + static_cast<std::uint64_t>(s.local_index) * cod::player::size;
+		const auto pp = cod::rd<std::uint64_t>(s.fn, s.ctx, lp + cod::player::pos);
+		if (cod::is_heap(pp)) {
+			const auto pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pp + cod::player::pos_data);
+			if (cod::plausible_pos(pos)) {
+				// Augenhoehe: pos + 60 Zoll (ca. 1.5m)
+				s.local_pos = { pos.x, pos.y, pos.z + 60.0f };
+				g_last_local_pos = s.local_pos;
+			}
+		}
+	}
+	if (!cod::plausible_pos(s.local_pos)) s.local_pos = g_last_local_pos;
 }
 
 // LANGSAM: Decrypt + Local (~20 reads, nur alle 2s noetig)
@@ -359,7 +383,8 @@ inline void update_decrypt(EspState& s)
 	}
 	s.local_index = li;
 	s.local_team = lt;
-	if (cod::plausible_pos(s.camera)) s.valid = true;
+	// valid wenn wir entweder camera oder local_pos haben
+	if (cod::plausible_pos(s.local_pos) || cod::plausible_pos(s.camera)) s.valid = true;
 }
 
 // Player-Cache updaten: alle Spieler einmal lesen (nur alle ~50ms aufrufen!)
@@ -394,7 +419,8 @@ inline void update_players(const EspState& s)
 		cp.pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pos_ptr + cod::player::pos_data);
 		if (!cod::plausible_pos(cp.pos)) continue;
 
-		cp.dist = cod::dist_m(s.camera, cp.pos);
+		const cod::Vec3& org = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+		cp.dist = cod::dist_m(org, cp.pos);
 		if (cp.dist > static_cast<float>(zx::i_espdist) || cp.dist < 1.0f) continue;
 
 		// health + name aus name_array
@@ -645,8 +671,10 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 		// W2S aus Cache-Position (kein DMA!)
 		Vec2i screen_feet{}, screen_head{};
-		if (!w2s_cam(s.refdef, s.camera, cp.pos, screen_feet)) continue;
-		if (!w2s_cam(s.refdef, s.camera, head_pos, screen_head)) continue;
+		// W2S: benutze lokale Spielerposition als Origin (stabil, springt nicht)
+		const cod::Vec3& origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+		if (!w2s_cam(s.refdef, origin, cp.pos, screen_feet)) continue;
+		if (!w2s_cam(s.refdef, origin, head_pos, screen_head)) continue;
 
 		const float box_h = screen_feet.y - screen_head.y;
 		if (box_h < 4.0f) continue;

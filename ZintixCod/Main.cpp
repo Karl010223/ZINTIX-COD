@@ -352,8 +352,10 @@ int main(int, char**)
                 // Debug
                 static DWORD lp = 0; DWORD n = GetTickCount();
                 if (n - lp > 5000) { lp = n;
-                    printf("[ESP] valid=%d cam=(%.0f,%.0f,%.0f) local=%d team=%d players=%d\n",
-                        g_state.valid, g_state.camera.x, g_state.camera.y, g_state.camera.z,
+                    printf("[ESP] valid=%d lpos=(%.0f,%.0f,%.0f) cam=(%.0f,%.0f,%.0f) local=%d team=%d players=%d\n",
+                        g_state.valid,
+                        g_state.local_pos.x, g_state.local_pos.y, g_state.local_pos.z,
+                        g_state.camera.x, g_state.camera.y, g_state.camera.z,
                         g_state.local_index, g_state.local_team, esp::g_player_count);
                 }
             }
