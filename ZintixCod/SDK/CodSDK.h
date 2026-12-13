@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstring>
 #include <intrin.h>
+#include "DecryptEmulator.h"
 
 namespace cod {
 
@@ -189,7 +190,6 @@ inline std::uint64_t get_refdef_ptr(ReadFn fn, void* ctx, std::uint64_t base) {
 // Der Emulator fuehrt die Game-Stubs direkt via DMA aus.
 // Keine decompilierten Routinen noetig — funktioniert mit jedem Build
 // solange die Stub-Adressen stimmen.
-#include "DecryptEmulator.h"
 
 inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
