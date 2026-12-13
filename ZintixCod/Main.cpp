@@ -94,6 +94,8 @@ bool dma_connect(const char* proc)
     }
     g_peb = info.win.vaPEB;
     zx::i_dma_state = 2; // verbunden
+    printf("[DMA] Verbunden: pid=%lu base=0x%llX peb=0x%llX\n",
+        g_ctx.pid, (unsigned long long)g_base, (unsigned long long)g_peb);
     return true;
 }
 
@@ -102,10 +104,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 0;
     if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    // Klick-Handling: wenn Menu offen, ganzes Fenster ist klickbar
+    if (msg == WM_NCHITTEST) {
+        if (g_menu_open) return HTCLIENT;
+        return HTTRANSPARENT; // click-through wenn menu zu
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-bool create_overlay(int w, int h)
+bool create_overlay(int x, int y, int w, int h)
 {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -118,7 +125,7 @@ bool create_overlay(int w, int h)
     g_hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
         L"ZintixOverlay", L"", WS_POPUP,
-        0, 0, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+        x, y, w, h, nullptr, nullptr, wc.hInstance, nullptr);
     if (!g_hwnd) return false;
 
     SetLayeredWindowAttributes(g_hwnd, RGB(0, 0, 0), 255, LWA_ALPHA);
@@ -170,6 +177,20 @@ void update_esp()
     g_state.peb = g_peb;
     g_state.tracker = &g_tracker;
     esp::update_state(g_state);
+
+    // Debug: einmal pro Sekunde Status printen
+    static DWORD last_print = 0;
+    DWORD now = GetTickCount();
+    if (now - last_print > 1000) {
+        last_print = now;
+        printf("[ESP] valid=%d ci=0x%llX cb=0x%llX bone=0x%llX cam=(%.0f,%.0f,%.0f) local=%d\n",
+            g_state.valid,
+            (unsigned long long)g_state.client_info,
+            (unsigned long long)g_state.client_base,
+            (unsigned long long)g_state.bone_base,
+            g_state.camera.x, g_state.camera.y, g_state.camera.z,
+            g_state.local_index);
+    }
 }
 
 // --- Aimbot ausfuehren ---
@@ -204,12 +225,46 @@ void run_aimbot()
     aim::send_move(dx, dy);
 }
 
+// --- Monitor-Enumeration ---
+struct MonitorInfo { HMONITOR hmon; RECT rc; int idx; };
+inline MonitorInfo g_monitors[8];
+inline int g_monitor_count = 0;
+BOOL CALLBACK MonitorEnumProc(HMONITOR hmon, HDC, LPRECT rc, LPARAM) {
+    if (g_monitor_count < 8) {
+        g_monitors[g_monitor_count] = { hmon, *rc, g_monitor_count };
+        g_monitor_count++;
+    }
+    return TRUE;
+}
+
 // --- Main ---
 int main(int, char**)
 {
-    // Aufloesung bestimmen
-    const int screen_w = GetSystemMetrics(SM_CXSCREEN);
-    const int screen_h = GetSystemMetrics(SM_CYSCREEN);
+    // Console fuer Debug-Output
+    AllocConsole();
+    FILE* dummy = nullptr;
+    freopen_s(&dummy, "CONOUT$", "w", stdout);
+    printf("[ZINTIX] Starting...\n");
+
+    // Monitore enumerieren
+    EnumDisplayMonitors(nullptr, nullptr, MonitorEnumProc, 0);
+    printf("[ZINTIX] %d Monitore gefunden\n", g_monitor_count);
+    for (int i = 0; i < g_monitor_count; i++)
+        printf("  Monitor %d: %dx%d at (%d,%d)\n", i,
+            g_monitors[i].rc.right - g_monitors[i].rc.left,
+            g_monitors[i].rc.bottom - g_monitors[i].rc.top,
+            g_monitors[i].rc.left, g_monitors[i].rc.top);
+
+    // Monitor waehlen (0 = primaer, oder aus Menu-Einstellung)
+    int mon_idx = 0;
+    if (g_monitor_count > 1 && zx::i_overlay_monitor < g_monitor_count)
+        mon_idx = zx::i_overlay_monitor;
+    const RECT& mr = g_monitors[mon_idx].rc;
+    const int screen_x = mr.left;
+    const int screen_y = mr.top;
+    const int screen_w = mr.right - mr.left;
+    const int screen_h = mr.bottom - mr.top;
+    printf("[ZINTIX] Overlay auf Monitor %d: %dx%d at (%d,%d)\n", mon_idx, screen_w, screen_h, screen_x, screen_y);
 
     // DMA verbinden (im Hintergrund weiterversuchen wenn Spiel nicht laeuft)
     std::thread dma_thread([] {
@@ -222,8 +277,8 @@ int main(int, char**)
     });
     dma_thread.detach();
 
-    // Overlay
-    if (!create_overlay(screen_w, screen_h)) {
+    // Overlay auf gewaehltem Monitor
+    if (!create_overlay(screen_x, screen_y, screen_w, screen_h)) {
         MessageBoxW(nullptr, L"Overlay konnte nicht erstellt werden", L"Zintix", MB_ICONERROR);
         return 1;
     }
