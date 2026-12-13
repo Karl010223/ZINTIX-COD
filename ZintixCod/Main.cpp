@@ -26,6 +26,7 @@
 #include "SDK/Entities.h"
 #include "ESP/EspMath.h"
 #include "ESP/Renderer.h"
+#include "ESP/OffsetSync.h"
 #include "Input/MakcuSimple.h"
 #include "UI/zintix_menu.h"
 
@@ -139,81 +140,134 @@ static void dma_thread_fn()
         // Name array
         auto na_base = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::name_array::ptr);
 
-        // Spieler
+        // === Spieler (Scatter-Read: 2 Batches statt ~3000 einzelne Reads) ===
         snap.player_count = 0;
+
+        // --- Phase 1: valid + team + pos_ptr fuer alle Slots in einem Scatter ---
+        struct SlotData { uint8_t valid; uint8_t team; uint64_t pos_ptr; int32_t name_idx; };
+        SlotData slots[cod::kMaxSlots] = {};
+
+        auto scatter1 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+        if (scatter1) {
+            for (int i = 0; i < cod::kMaxSlots; ++i) {
+                if (i == snap.local_idx) continue;
+                auto pa = cb + (std::uint64_t)i * cod::player::size;
+                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid, nullptr);
+                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::team, 1, (PBYTE)&slots[i].team, nullptr);
+                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::pos, 8, (PBYTE)&slots[i].pos_ptr, nullptr);
+                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::name_index, 4, (PBYTE)&slots[i].name_idx, nullptr);
+            }
+            VMMDLL_Scatter_ExecuteRead(scatter1);
+            VMMDLL_Scatter_CloseHandle(scatter1);
+        }
+
+        // --- Phase 2: pos + name + health + bones nur fuer gueltige Spieler ---
+        // erst pos_ptrs sammeln, dann scatter
+        struct ValidSlot { int idx; uint64_t pa; uint64_t pos_ptr; };
+        ValidSlot valid_slots[cod::kMaxSlots];
+        int valid_count = 0;
+
         for (int i = 0; i < cod::kMaxSlots; ++i) {
-            auto& pl = snap.players[i];
-            pl.valid = false;
+            snap.players[i].valid = false;
             if (i == snap.local_idx) continue;
+            if (!slots[i].valid) continue;
+            if (slots[i].team == snap.local_team && slots[i].team != 0 && zx::b_ignore_team) continue;
+            if (!cod::is_heap(slots[i].pos_ptr)) continue;
+            valid_slots[valid_count++] = { i, cb + (std::uint64_t)i * cod::player::size, slots[i].pos_ptr };
+        }
 
-            auto pa = cb + (std::uint64_t)i * cod::player::size;
-            if (!cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::valid)) continue;
+        // pos + health + name + bone_ptr in einem Scatter
+        struct DetailData {
+            cod::Vec3 pos;
+            int32_t health;
+            char name[37];
+            uint64_t bone_mtx;
+        };
+        DetailData details[cod::kMaxSlots] = {};
 
-            int team = cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::team);
-            if (team == snap.local_team && team != 0 && zx::b_ignore_team) continue;
+        auto scatter2 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+        if (scatter2) {
+            for (int v = 0; v < valid_count; ++v) {
+                auto& vs = valid_slots[v];
+                int i = vs.idx;
+                VMMDLL_Scatter_PrepareEx(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&details[i].pos, nullptr);
+                if (cod::is_heap(na_base) && slots[i].name_idx >= 0 && slots[i].name_idx < 1000) {
+                    auto ne = na_base + (uint64_t)slots[i].name_idx * cod::name_array::size;
+                    VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health, nullptr);
+                    VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name, nullptr);
+                }
+                if (cod::is_heap(bone_base)) {
+                    auto bp = bone_base + (uint64_t)i * cod::bone::size;
+                    VMMDLL_Scatter_PrepareEx(scatter2, bp + cod::bone::offset, 8, (PBYTE)&details[i].bone_mtx, nullptr);
+                }
+            }
+            VMMDLL_Scatter_ExecuteRead(scatter2);
+            VMMDLL_Scatter_CloseHandle(scatter2);
+        }
 
-            auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, pa + cod::player::pos);
-            if (!cod::is_heap(pp)) continue;
-            auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
-            if (!cod::plausible_pos(pos)) continue;
+        // --- Phase 3: Bone-Positionen (braucht die mtx-Pointer aus Phase 2) ---
+        struct BoneRaw { float x, y, z; };
+        BoneRaw bone_raw[cod::kMaxSlots][7] = {};
+        static const int bone_ids[] = { cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
+            cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet };
 
-            float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, pos) : 0;
+        auto scatter3 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+        bool has_bone_scatter = false;
+        if (scatter3) {
+            for (int v = 0; v < valid_count; ++v) {
+                int i = valid_slots[v].idx;
+                auto mtx = details[i].bone_mtx;
+                if (!cod::is_heap(mtx)) continue;
+                for (int b = 0; b < 7; ++b) {
+                    auto entry = mtx + (uint64_t)bone_ids[b] * 0x20;
+                    VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x0C, 4, (PBYTE)&bone_raw[i][b].x, nullptr);
+                    VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x1C, 4, (PBYTE)&bone_raw[i][b].y, nullptr);
+                    VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x2C, 4, (PBYTE)&bone_raw[i][b].z, nullptr);
+                    has_bone_scatter = true;
+                }
+            }
+            if (has_bone_scatter) VMMDLL_Scatter_ExecuteRead(scatter3);
+            VMMDLL_Scatter_CloseHandle(scatter3);
+        }
+
+        // --- Ergebnis zusammenbauen ---
+        for (int v = 0; v < valid_count; ++v) {
+            int i = valid_slots[v].idx;
+            auto& pl = snap.players[i];
+            auto& d = details[i];
+            if (!cod::plausible_pos(d.pos)) continue;
+
+            float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
 
             pl.valid = true;
-            pl.team = team;
-            pl.pos = pos;
-            pl.head_pos = { pos.x, pos.y, pos.z + 70.0f };
+            pl.team = slots[i].team;
+            pl.pos = d.pos;
+            pl.head_pos = { d.pos.x, d.pos.y, d.pos.z + 70.0f };
             pl.dist = dist;
-            pl.health = 150;
-            pl.name[0] = '\0';
+            pl.health = (d.health > 0 && d.health <= 250) ? d.health : 150;
 
-            // Health + Name aus name_array
-            if (cod::is_heap(na_base)) {
-                auto ni = cod::rd<std::int32_t>(dma_read, nullptr, pa + cod::player::name_index);
-                if (ni >= 0 && ni < 1000) {
-                    auto ne = na_base + (std::uint64_t)ni * cod::name_array::size;
-                    int hp = cod::rd<std::int32_t>(dma_read, nullptr, ne + cod::name_array::entry_health);
-                    if (hp > 0 && hp <= 250) pl.health = hp;
-                    dma_read(nullptr, ne + cod::name_array::entry_name, pl.name, 36);
-                    pl.name[36] = '\0';
-                    for (int c = 0; pl.name[c]; ++c)
-                        if (pl.name[c] < 32 || pl.name[c] > 126) { pl.name[c] = '\0'; break; }
-                }
-            }
+            d.name[36] = '\0';
+            for (int c = 0; d.name[c]; ++c)
+                if (d.name[c] < 32 || d.name[c] > 126) { d.name[c] = '\0'; break; }
+            memcpy(pl.name, d.name, 37);
 
-            // Bones lesen (7 Knochen: pelvis bis helmet)
+            // Bones
             pl.has_bones = false;
-            if (cod::is_heap(bone_base)) {
-                // bone_base ist in clientInfo, zeigt auf DObj-Array
-                // bone_ptr = bone_base + slot * bone::size
-                auto bp = bone_base + (std::uint64_t)i * cod::bone::size;
-                if (cod::is_heap(bp)) {
-                    auto mtx = cod::rd<std::uint64_t>(dma_read, nullptr, bp + cod::bone::offset);
-                    if (cod::is_heap(mtx)) {
-                        static const int bone_ids[] = {
-                            cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
-                            cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet
-                        };
-                        bool any = false;
-                        for (int b = 0; b < 7; ++b) {
-                            auto entry = mtx + (std::uint64_t)bone_ids[b] * 0x20;
-                            float bx = cod::rd<float>(dma_read, nullptr, entry + 0x0C);
-                            float by = cod::rd<float>(dma_read, nullptr, entry + 0x1C);
-                            float bz = cod::rd<float>(dma_read, nullptr, entry + 0x2C);
-                            if (std::fabs(bx) < 200 && std::fabs(by) < 200 && std::fabs(bz) < 200) {
-                                pl.bones[b] = { pos.x + bx, pos.y + by, pos.z + bz };
-                                any = true;
-                            } else {
-                                // fallback: interpoliere aus pos
-                                float frac[] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.7f, 0.9f, 1.0f };
-                                pl.bones[b] = { pos.x, pos.y, pos.z + 70.0f * frac[b] };
-                            }
-                        }
-                        pl.has_bones = any;
-                        if (any) pl.head_pos = pl.bones[5]; // head bone als head_pos
+            if (cod::is_heap(d.bone_mtx)) {
+                bool any = false;
+                for (int b = 0; b < 7; ++b) {
+                    auto& br = bone_raw[i][b];
+                    if (std::fabs(br.x) < 200 && std::fabs(br.y) < 200 && std::fabs(br.z) < 200) {
+                        pl.bones[b] = { d.pos.x + br.x, d.pos.y + br.y, d.pos.z + br.z };
+                        any = true;
+                    } else {
+                        float frac[] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.7f, 0.9f, 1.0f };
+                        pl.bones[b] = { d.pos.x, d.pos.y, d.pos.z + 70.0f * frac[b] };
                     }
                 }
+                pl.has_bones = any;
+                if (any) pl.head_pos = pl.bones[5];
             }
 
             ++snap.player_count;
@@ -343,6 +397,14 @@ int main(int, char**)
     g_peb = pi.win.vaPEB;
     printf("[DMA] OK pid=%lu base=0x%llX\n", g_pid, (unsigned long long)g_base);
     zx::i_dma_state = 2;
+
+    // Offset-Autoupdate
+    printf("[OFFSET] Starte Autoupdater...\n");
+    if (offsetsync::fetch_and_apply(dma_read, nullptr, g_base)) {
+        printf("[OFFSET] === %s ===\n", offsetsync::g_status);
+    } else {
+        printf("[OFFSET] === %s — verwende kompilierte Offsets ===\n", offsetsync::g_status);
+    }
 
     // Makcu Controller-FW verbinden (Auto-detect COM-Port)
     printf("[MAKCU] Suche Controller...\n");

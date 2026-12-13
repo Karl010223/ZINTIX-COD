@@ -150,15 +150,154 @@ inline bool send_makcu_controller(float dx, float dy)
 	return makcu::move(cx, cy);
 }
 
+// --- auto-detect ---
+
+// probe: port oeffnen, daten senden, antwort lesen, port schliessen
+inline int probe_port(const char* port, int baud, const void* send_data, int send_len,
+	void* recv_buf, int recv_max, int wait_ms = 100)
+{
+	HANDLE h = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return -1;
+
+	DCB dcb{}; dcb.DCBlength = sizeof(dcb);
+	GetCommState(h, &dcb);
+	dcb.BaudRate = static_cast<DWORD>(baud);
+	dcb.ByteSize = 8; dcb.Parity = NOPARITY; dcb.StopBits = ONESTOPBIT;
+	dcb.fDtrControl = DTR_CONTROL_ENABLE;
+	SetCommState(h, &dcb);
+
+	COMMTIMEOUTS to{}; to.ReadTotalTimeoutConstant = static_cast<DWORD>(wait_ms);
+	to.WriteTotalTimeoutConstant = 50;
+	SetCommTimeouts(h, &to);
+
+	// flush
+	PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+
+	DWORD written = 0;
+	if (send_data && send_len > 0)
+		WriteFile(h, send_data, static_cast<DWORD>(send_len), &written, nullptr);
+
+	DWORD rd = 0;
+	ReadFile(h, recv_buf, static_cast<DWORD>(recv_max), &rd, nullptr);
+	CloseHandle(h);
+	return static_cast<int>(rd);
+}
+
+// erkennt welches device an einem port haengt, gibt device-typ zurueck (0-5) oder -1
+inline int identify_device(const char* port)
+{
+	uint8_t buf[64] = {};
+
+	// 1. KMBox B+: status-paket senden (0xAA 0x00 + 7 nullen + checksum=0xAA)
+	{
+		uint8_t pkt[10] = { 0xAA, 0x00, 0,0,0,0,0,0,0, 0xAA };
+		int n = probe_port(port, 115200, pkt, 10, buf, sizeof(buf), 150);
+		if (n >= 2 && buf[0] == 0xAA) {
+			printf("[AIM] %s: KMBox B+ erkannt\n", port);
+			return 0;
+		}
+	}
+
+	// 2. Makcu (binaer): header 0x5A, status query
+	{
+		uint8_t pkt[8] = { 0x5A, 0x00, 0,0,0,0,0, 0x5A };
+		int n = probe_port(port, 115200, pkt, 8, buf, sizeof(buf), 150);
+		if (n >= 2 && buf[0] == 0x5A) {
+			printf("[AIM] %s: Makcu erkannt\n", port);
+			return 2;
+		}
+	}
+
+	// 3. Makcu Controller (text): km.move(0,0) senden, pruefen ob port antwortet ohne fehler
+	{
+		const char* cmd = "km.move(0,0)\r\n";
+		int n = probe_port(port, 115200, cmd, (int)strlen(cmd), buf, sizeof(buf), 200);
+		// makcu controller antwortet normalerweise nicht auf move, aber akzeptiert es ohne fehler
+		// zweiter versuch: km.version() oder aehnlich
+		const char* ver = "km.version()\r\n";
+		n = probe_port(port, 115200, ver, (int)strlen(ver), buf, sizeof(buf), 200);
+		if (n > 0) {
+			// irgendeine textantwort = makcu controller oder kmbox net
+			buf[n < 63 ? n : 63] = '\0';
+			if (strstr((char*)buf, "km") || strstr((char*)buf, "makcu") || strstr((char*)buf, "Makcu") || n >= 2) {
+				printf("[AIM] %s: Makcu Controller erkannt (%d bytes: %.32s)\n", port, n, (char*)buf);
+				return 5;
+			}
+		}
+	}
+
+	// 4. Arduino: "?\n" senden, arduino antwortet typischerweise mit text
+	{
+		const char* cmd = "?\n";
+		int n = probe_port(port, 9600, cmd, 2, buf, sizeof(buf), 300);
+		if (n > 0) {
+			printf("[AIM] %s: Arduino erkannt (%d bytes)\n", port, n);
+			return 3;
+		}
+		// nochmal mit 115200
+		n = probe_port(port, 115200, cmd, 2, buf, sizeof(buf), 300);
+		if (n > 0) {
+			printf("[AIM] %s: Arduino erkannt @ 115200 (%d bytes)\n", port, n);
+			zx::i_aimdev_baud = 0; // 115200
+			return 3;
+		}
+	}
+
+	return -1;
+}
+
+// scannt COM3-COM20, identifiziert das erste erkannte device
+inline int auto_detect_device(char* found_port, int port_buf_size)
+{
+	printf("[AIM] Auto-Detect: scanne COM3-COM20...\n");
+	for (int i = 3; i <= 20; ++i) {
+		char port[32];
+		snprintf(port, sizeof(port), "\\\\.\\COM%d", i);
+
+		// port erreichbar?
+		HANDLE h = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (h == INVALID_HANDLE_VALUE) continue;
+		CloseHandle(h);
+
+		printf("[AIM] COM%d gefunden, identifiziere...\n", i);
+		int dev = identify_device(port);
+		if (dev >= 0) {
+			snprintf(found_port, port_buf_size, "COM%d", i);
+			return dev;
+		}
+	}
+	printf("[AIM] Kein Device erkannt\n");
+	return -1;
+}
+
 // --- haupt-interface ---
 
 inline bool connect_device()
 {
+	// Auto-Detect: i_aimdev == 6
+	if (zx::i_aimdev == 6) {
+		zx::i_aimdev_state = 1;
+		char port[64] = {};
+		int dev = auto_detect_device(port, sizeof(port));
+		if (dev < 0) {
+			printf("[AIM] Auto-Detect: nichts gefunden\n");
+			zx::i_aimdev_state = 0;
+			return false;
+		}
+		// gefundenes device uebernehmen
+		zx::i_aimdev = dev;
+		strncpy(zx::s_aimdev_port, port, sizeof(zx::s_aimdev_port) - 1);
+		printf("[AIM] Auto-Detect: Device %d auf %s\n", dev, port);
+		// fall through zum normalen connect
+	}
+
 	if (zx::i_aimdev == 4) { // keins
 		zx::i_aimdev_state = 0;
 		return false;
 	}
-	// Makcu Controller: eigene connect-logik (auto-detect)
+	// Makcu Controller: eigene connect-logik
 	if (zx::i_aimdev == 5) {
 		zx::i_aimdev_state = 1;
 		if (makcu::connect(zx::s_aimdev_port[0] ? zx::s_aimdev_port : nullptr)) {
@@ -169,13 +308,13 @@ inline bool connect_device()
 		zx::i_aimdev_state = 0;
 		return false;
 	}
-	zx::i_aimdev_state = 1; // verbindet
+	zx::i_aimdev_state = 1;
 	const int baud = baud_from_index(zx::i_aimdev_baud);
 	if (!g_serial.open(zx::s_aimdev_port, baud)) {
 		zx::i_aimdev_state = 0;
 		return false;
 	}
-	zx::i_aimdev_state = 2; // verbunden
+	zx::i_aimdev_state = 2;
 	return true;
 }
 
