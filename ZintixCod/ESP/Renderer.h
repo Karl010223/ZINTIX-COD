@@ -273,7 +273,8 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 	dl->AddCircleFilled(ImVec2(radar_x + rx, radar_y + ry), vis ? 4.0f : 3.0f, col);
 }
 
-// --- Player-Cache: einmal lesen, viele Frames zeichnen ---
+// --- Player-Cache: Double-Buffer (ESP schreibt A, Render liest B, dann swap) ---
+#include <mutex>
 
 struct CachedPlayer {
 	bool          active = false;
@@ -285,9 +286,26 @@ struct CachedPlayer {
 	bool          visible = false;
 };
 
-inline CachedPlayer g_players[cod::kMaxSlots]{};
-inline int g_player_count = 0; // anzahl aktiver spieler
+// Double-Buffer: ESP schreibt in write_buf, dann swap in read_buf
+inline CachedPlayer g_players_buf[2][cod::kMaxSlots]{};
+inline int g_player_count_buf[2] = {};
+inline int g_write_idx = 0;  // ESP schreibt hier
+inline int g_read_idx = 1;   // Render liest hier
+inline std::mutex g_swap_mutex;
 inline DWORD g_last_player_update = 0;
+
+// Render benutzt diese (zeigt auf den read buffer)
+inline CachedPlayer* g_players = g_players_buf[1];
+inline int g_player_count = 0;
+
+// Nach dem Schreiben: swap buffers
+inline void swap_player_buffers() {
+	std::lock_guard<std::mutex> lock(g_swap_mutex);
+	g_read_idx = g_write_idx;
+	g_write_idx = 1 - g_write_idx;
+	g_players = g_players_buf[g_read_idx];
+	g_player_count = g_player_count_buf[g_read_idx];
+}
 
 // --- state (muss vor render-funktionen stehen) ---
 
@@ -387,60 +405,66 @@ inline void update_decrypt(EspState& s)
 	if (cod::plausible_pos(s.local_pos) || cod::plausible_pos(s.camera)) s.valid = true;
 }
 
-// Player-Cache updaten: alle Spieler einmal lesen (nur alle ~50ms aufrufen!)
+// Player-Cache updaten: schreibt in write-buffer, dann swap
 inline void update_players(const EspState& s)
 {
-	if (!s.valid) return;
+	if (!s.valid || !s.client_base) return;
 	const DWORD now = GetTickCount();
-	if (now - g_last_player_update < 50) return; // max 20Hz
+	if (now - g_last_player_update < 50) return;
 	g_last_player_update = now;
 
-	// name_array einmal lesen
-	const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
+	// In WRITE buffer schreiben (Render liest parallel aus READ buffer)
+	CachedPlayer* buf = g_players_buf[g_write_idx];
+	int count = 0;
 
-	g_player_count = 0;
+	const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
+	const cod::Vec3& org = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+
 	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
-		auto& cp = g_players[slot];
-		cp.active = false;
+		buf[slot].active = false;
 
 		if (slot == s.local_index) continue;
 
-		const std::uint64_t p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
+		const auto p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
 		if (!cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::valid)) continue;
 
-		// team
-		cp.team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
-		const bool is_tm = (cp.team == s.local_team && cp.team != 0);
-		if (is_tm && zx::b_ignore_team) continue;
+		const int team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
+		if (team == s.local_team && team != 0 && zx::b_ignore_team) continue;
 
-		// position
-		const auto pos_ptr = cod::rd<std::uint64_t>(s.fn, s.ctx, p + cod::player::pos);
-		if (!cod::is_heap(pos_ptr)) continue;
-		cp.pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pos_ptr + cod::player::pos_data);
-		if (!cod::plausible_pos(cp.pos)) continue;
+		const auto pp = cod::rd<std::uint64_t>(s.fn, s.ctx, p + cod::player::pos);
+		if (!cod::is_heap(pp)) continue;
+		const auto pos = cod::rd<cod::Vec3>(s.fn, s.ctx, pp + cod::player::pos_data);
+		if (!cod::plausible_pos(pos)) continue;
 
-		const cod::Vec3& org = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
-		cp.dist = cod::dist_m(org, cp.pos);
-		if (cp.dist > static_cast<float>(zx::i_espdist) || cp.dist < 1.0f) continue;
+		const float dist = cod::dist_m(org, pos);
+		if (dist > static_cast<float>(zx::i_espdist) || dist < 1.0f) continue;
 
-		// health + name aus name_array
-		cp.health = 100;
-		cp.name[0] = '\0';
+		buf[slot].team = team;
+		buf[slot].pos = pos;
+		buf[slot].dist = dist;
+		buf[slot].visible = true;
+		buf[slot].health = 100;
+		buf[slot].name[0] = '\0';
+
 		if (cod::is_heap(na_base)) {
 			const auto ni = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
 			if (ni >= 0 && ni < 1000) {
 				const auto ne = na_base + static_cast<std::uint64_t>(ni) * cod::name_array::size;
-				cp.health = cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health);
-				if (cp.health < 0 || cp.health > 250) cp.health = 100;
-				s.fn(s.ctx, ne + cod::name_array::entry_name, cp.name, 36);
-				for (char& c : cp.name) if (c && (c < 32 || c > 126)) c = '?';
+				int hp = cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health);
+				buf[slot].health = (hp >= 0 && hp <= 250) ? hp : 100;
+				s.fn(s.ctx, ne + cod::name_array::entry_name, buf[slot].name, 36);
+				for (char& c : buf[slot].name) if (c && (c < 32 || c > 126)) c = '?';
 			}
 		}
 
-		cp.visible = true; // vischeck deaktiviert
-		cp.active = true;
-		++g_player_count;
+		buf[slot].active = true;
+		++count;
 	}
+
+	g_player_count_buf[g_write_idx] = count;
+
+	// SWAP: Render sieht jetzt die neuen Daten
+	swap_player_buffers();
 }
 
 // forward-declare fuer render_world

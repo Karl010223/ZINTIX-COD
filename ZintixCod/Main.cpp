@@ -9,6 +9,7 @@
 #include <cmath>
 #include <thread>
 #include <atomic>
+#include <mutex>
 #include <string>
 
 #pragma comment(lib, "d3d11.lib")
@@ -51,7 +52,8 @@ bool ReadMem(void* c, std::uint64_t addr, void* dst, std::size_t size)
 Ctx             g_ctx{};
 std::uint64_t   g_base = 0;
 std::uint64_t   g_peb = 0;
-esp::EspState   g_state{};
+esp::EspState   g_state{};       // ESP-Thread schreibt hier
+esp::EspState   g_render_state{}; // Render-Thread liest hier (Kopie)
 cod::CullTracker g_tracker(0);
 std::atomic<bool> g_running{true};
 bool            g_menu_open = true;
@@ -346,7 +348,14 @@ int main(int, char**)
                 init_esp();
                 esp::update_decrypt(g_state);  // langsam, nur alle 2s
                 esp::update_camera(g_state);   // schnell, jeden Zyklus
-                esp::update_players(g_state);  // spieler-cache updaten
+                esp::update_players(g_state);  // spieler-cache updaten (double-buffer)
+
+                // State-Kopie fuer Render (atomar)
+                {
+                    std::lock_guard<std::mutex> lock(esp::g_swap_mutex);
+                    g_render_state = g_state;
+                }
+
                 run_aimbot();
 
                 // Debug
@@ -418,9 +427,16 @@ int main(int, char**)
             dl->AddText(ImVec2(screen_w/2.0f - 40, screen_h/2.0f + 75),
                         IM_COL32(255, 0, 0, 255), "TEST BOX");
 
-            // ESP
-            if (g_state.valid) {
-                esp::render_frame(g_state, dl);
+            // Render-State Kopie (thread-safe lesen)
+            esp::EspState rs;
+            {
+                std::lock_guard<std::mutex> lock(esp::g_swap_mutex);
+                rs = g_render_state;
+            }
+
+            // ESP (aus stabilem Render-State + Double-Buffer Players)
+            if (rs.valid) {
+                esp::render_frame(rs, dl);
             }
 
             // Status oben links
@@ -434,31 +450,18 @@ int main(int, char**)
                 esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(180, 180, 180, 180), buf);
                 sy += 18.0f;
             }
-            // Debug-Status
             {
                 const char* dma_txt[] = { "DMA: Getrennt", "DMA: Verbindet...", "DMA: Verbunden" };
                 ImU32 dma_col[] = { IM_COL32(255, 80, 80, 200), IM_COL32(255, 200, 50, 200), IM_COL32(50, 255, 100, 200) };
                 int ds = zx::i_dma_state; if (ds < 0) ds = 0; if (ds > 2) ds = 2;
                 esp::draw_text_shadow(dl, 10.0f, sy, dma_col[ds], dma_txt[ds]);
                 sy += 18.0f;
-
-                if (zx::i_dma_state == 2) {
-                    char buf[128];
-                    snprintf(buf, sizeof(buf), "ESP: %s | ci=0x%llX cb=0x%llX bone=0x%llX",
-                        g_state.valid ? "OK" : "WARTET",
-                        (unsigned long long)g_state.client_info,
-                        (unsigned long long)g_state.client_base,
-                        (unsigned long long)g_state.bone_base);
-                    esp::draw_text_shadow(dl, 10.0f, sy,
-                        g_state.valid ? IM_COL32(50, 255, 100, 200) : IM_COL32(255, 200, 50, 200), buf);
-                    sy += 18.0f;
-                    if (g_state.valid) {
-                        snprintf(buf, sizeof(buf), "cam=(%.0f,%.0f,%.0f) local=%d team=%d",
-                            g_state.camera.x, g_state.camera.y, g_state.camera.z,
-                            g_state.local_index, g_state.local_team);
-                        esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(180, 180, 180, 180), buf);
-                    }
-                }
+                char buf[128];
+                snprintf(buf, sizeof(buf), "ESP: %s | players=%d | lpos=(%.0f,%.0f,%.0f)",
+                    rs.valid ? "OK" : "WARTET", esp::g_player_count,
+                    rs.local_pos.x, rs.local_pos.y, rs.local_pos.z);
+                esp::draw_text_shadow(dl, 10.0f, sy,
+                    rs.valid ? IM_COL32(50, 255, 100, 200) : IM_COL32(255, 200, 50, 200), buf);
             }
             ImGui::End();
         }
