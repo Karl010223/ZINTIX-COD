@@ -166,76 +166,118 @@ int main(int argc, char** argv)
 		DumpPlayers(ctx, base, ci, cb2, cod::plausible_pos(cam) ? cam : raw, tracker);
 		Sleep(1000);
 	}
-	// --- Player-Struct-Scanner: findet pos/team/valid/health Offsets ---
+	// --- DELTA-SCANNER: liest Slots 2x mit Pause, findet was sich AENDERT (=Position) ---
 	{
 		const auto ci = cod::decrypt_client_info(ReadMem, &ctx, base, peb);
 		const auto cb = ci && cod::is_heap(ci) ? cod::decrypt_client_base(ReadMem, &ctx, base, peb, ci) : 0;
-		if (cod::is_heap(cb)) {
-			Log("\n--- Player-Struct Offset Scanner (client_base=0x%llX, size=0x%X) ---",
-				(unsigned long long)cb, cod::player::size);
-			constexpr uint32_t ps = cod::player::size ? cod::player::size : 0x2EE0;
-			// Lese 10 Slots komplett
-			std::vector<std::vector<uint8_t>> slots;
+		if (!cod::is_heap(cb)) { Log("[DELTA] client_base ungueltig"); goto done; }
+
+		// Teste mehrere struct sizes
+		const uint32_t sizes_to_try[] = { 0x2EE0, 0x3080, 0x3058, 0x2D48 };
+		for (uint32_t ps : sizes_to_try) {
+			Log("\n=== DELTA-SCAN struct_size=0x%X ===", ps);
+
+			// Snapshot 1
+			Log("[DELTA] Snapshot 1...");
+			std::vector<std::vector<uint8_t>> snap1(155);
 			for (int s = 0; s < 155; s++) {
-				std::vector<uint8_t> buf(ps, 0);
-				ReadMem(&ctx, cb + (uint64_t)s * ps, buf.data(), ps);
-				bool has_data = false;
-				for (uint32_t i = 0; i < ps && i < 0x200; i += 8)
-					if (*(uint64_t*)&buf[i] != 0) { has_data = true; break; }
-				if (has_data) slots.push_back(std::move(buf));
+				snap1[s].resize(ps, 0);
+				ReadMem(&ctx, cb + (uint64_t)s * ps, snap1[s].data(), ps);
 			}
-			Log("[SCAN] %zu Slots mit Daten", slots.size());
 
-			if (slots.size() >= 5) {
-				struct Cnt { int pos, team, valid, hp; };
-				std::map<uint32_t, Cnt> counts;
-				for (auto& buf : slots) {
-					for (uint32_t off = 0; off + 12 < ps; off += 4) {
-						auto& c = counts[off];
-						float fx = *(float*)&buf[off], fy = *(float*)&buf[off+4], fz = *(float*)&buf[off+8];
-						if (fx > -20000 && fx < 20000 && fy > -20000 && fy < 20000 &&
-							fz > -2000 && fz < 2000 && (fx != 0 || fy != 0) &&
-							fx == fx && fy == fy && fz == fz) c.pos++;
-						int32_t iv = *(int32_t*)&buf[off];
-						if (iv >= 1 && iv <= 200) c.team++;
-						if (iv >= 0 && iv <= 127) c.hp++;
-						if (buf[off] == 1 && buf[off+1] == 0 && buf[off+2] == 0 && buf[off+3] == 0) c.valid++;
+			// Warte 3 Sekunden
+			Log("[DELTA] Warte 3 Sekunden (Spieler bewegen sich)...");
+			Sleep(3000);
+
+			// Snapshot 2
+			Log("[DELTA] Snapshot 2...");
+			std::vector<std::vector<uint8_t>> snap2(155);
+			for (int s = 0; s < 155; s++) {
+				snap2[s].resize(ps, 0);
+				ReadMem(&ctx, cb + (uint64_t)s * ps, snap2[s].data(), ps);
+			}
+
+			// Vergleiche: finde Offsets wo sich float3-Werte geaendert haben
+			std::map<uint32_t, int> pos_changes;  // offset -> wie viele slots hatten float3-Aenderung
+			std::map<uint32_t, int> stable_small;  // offset -> wie viele slots haben stabile kleine ints (team)
+			std::map<uint32_t, int> is_one;        // offset -> wie viele slots haben int32==1 (valid)
+			int active_slots = 0;
+
+			for (int s = 0; s < 155; s++) {
+				// Slot hat Daten?
+				bool has1 = false, has2 = false;
+				for (uint32_t i = 0; i < ps && i < 0x200; i += 8) {
+					if (*(uint64_t*)&snap1[s][i] != 0) has1 = true;
+					if (*(uint64_t*)&snap2[s][i] != 0) has2 = true;
+				}
+				if (!has1 || !has2) continue;
+				active_slots++;
+
+				for (uint32_t off = 0; off + 12 < ps; off += 4) {
+					// POS: float3 die sich zwischen Snapshots geaendert hat
+					float f1x = *(float*)&snap1[s][off], f1y = *(float*)&snap1[s][off+4], f1z = *(float*)&snap1[s][off+8];
+					float f2x = *(float*)&snap2[s][off], f2y = *(float*)&snap2[s][off+4], f2z = *(float*)&snap2[s][off+8];
+					bool plaus1 = f1x > -20000 && f1x < 20000 && f1y > -20000 && f1y < 20000 && f1z > -2000 && f1z < 2000 && f1x == f1x && f1y == f1y;
+					bool plaus2 = f2x > -20000 && f2x < 20000 && f2y > -20000 && f2y < 20000 && f2z > -2000 && f2z < 2000 && f2x == f2x && f2y == f2y;
+					bool changed = (f1x != f2x || f1y != f2y || f1z != f2z);
+					if (plaus1 && plaus2 && changed && (f1x != 0 || f1y != 0)) {
+						pos_changes[off]++;
 					}
-				}
-				int n = (int)slots.size(), min_h = n / 3;
-				// Best pos
-				uint32_t best_pos = 0; int best_pos_n = 0;
-				uint32_t best_team = 0; int best_team_n = 0;
-				uint32_t best_valid = 0; int best_valid_n = 0;
-				uint32_t best_hp = 0; int best_hp_n = 0;
-				for (auto& [off, c] : counts) {
-					if (c.pos > best_pos_n && c.pos >= min_h) { best_pos = off; best_pos_n = c.pos; }
-					if (c.team > best_team_n && c.team >= min_h && c.team < n) { best_team = off; best_team_n = c.team; }
-					if (c.valid > best_valid_n && c.valid >= min_h) { best_valid = off; best_valid_n = c.valid; }
-					if (c.hp > best_hp_n && c.hp >= min_h && c.hp < n) { best_hp = off; best_hp_n = c.hp; }
-				}
-				Log("\n=== BESTE PLAYER-STRUCT OFFSETS ===");
-				Log("player::pos    = 0x%04X  (%d/%d)", best_pos, best_pos_n, n);
-				Log("player::team   = 0x%04X  (%d/%d)", best_team, best_team_n, n);
-				Log("player::valid  = 0x%04X  (%d/%d)", best_valid, best_valid_n, n);
-				Log("player::health = 0x%04X  (%d/%d)", best_hp, best_hp_n, n);
 
-				// Top 10 pos Kandidaten
-				Log("\n--- Top pos Kandidaten ---");
-				std::vector<std::pair<int, uint32_t>> pos_sorted;
-				for (auto& [off, c] : counts) if (c.pos >= min_h) pos_sorted.push_back({c.pos, off});
-				std::sort(pos_sorted.begin(), pos_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
-				for (int i = 0; i < 10 && i < (int)pos_sorted.size(); i++) {
-					uint32_t o = pos_sorted[i].second;
-					// Zeige Beispielwerte vom ersten Slot
-					float ex = *(float*)&slots[0][o], ey = *(float*)&slots[0][o+4], ez = *(float*)&slots[0][o+8];
-					Log("  0x%04X  (%d/%d)  beispiel=(%.1f, %.1f, %.1f)", o, pos_sorted[i].first, n, ex, ey, ez);
+					// TEAM: int32 gleich in beiden Snapshots, Wert 1-200
+					int32_t i1 = *(int32_t*)&snap1[s][off], i2 = *(int32_t*)&snap2[s][off];
+					if (i1 == i2 && i1 >= 1 && i1 <= 200) stable_small[off]++;
+
+					// VALID: int32 == 1 in beiden
+					if (i1 == 1 && i2 == 1) is_one[off]++;
 				}
 			}
-		} else {
-			Log("[SCAN] client_base ungueltig, Scanner uebersprungen");
+			Log("[DELTA] %d aktive Slots", active_slots);
+
+			// POS: Offsets sortiert nach Anzahl Aenderungen
+			Log("\n--- pos (float3 die sich AENDERT) ---");
+			std::vector<std::pair<int, uint32_t>> pos_sorted;
+			for (auto& [off, cnt] : pos_changes) if (cnt >= 2) pos_sorted.push_back({cnt, off});
+			std::sort(pos_sorted.begin(), pos_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
+			for (int i = 0; i < 15 && i < (int)pos_sorted.size(); i++) {
+				uint32_t o = pos_sorted[i].second;
+				float ex = *(float*)&snap2[0][o], ey = *(float*)&snap2[0][o+4], ez = *(float*)&snap2[0][o+8];
+				Log("  0x%04X  (%d/%d changed)  val=(%.1f, %.1f, %.1f)", o, pos_sorted[i].first, active_slots, ex, ey, ez);
+			}
+
+			// TEAM
+			Log("\n--- team (stabil 1-200) ---");
+			std::vector<std::pair<int, uint32_t>> team_sorted;
+			for (auto& [off, cnt] : stable_small) if (cnt >= 3 && cnt < active_slots) team_sorted.push_back({cnt, off});
+			std::sort(team_sorted.begin(), team_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
+			for (int i = 0; i < 10 && i < (int)team_sorted.size(); i++) {
+				int32_t ex = *(int32_t*)&snap2[0][team_sorted[i].second];
+				Log("  0x%04X  (%d/%d)  val=%d", team_sorted[i].second, team_sorted[i].first, active_slots, ex);
+			}
+
+			// VALID
+			Log("\n--- valid (==1 stabil) ---");
+			std::vector<std::pair<int, uint32_t>> valid_sorted;
+			for (auto& [off, cnt] : is_one) if (cnt >= 3) valid_sorted.push_back({cnt, off});
+			std::sort(valid_sorted.begin(), valid_sorted.end(), [](auto& a, auto& b) { return a.first > b.first; });
+			for (int i = 0; i < 10 && i < (int)valid_sorted.size(); i++)
+				Log("  0x%04X  (%d/%d)", valid_sorted[i].second, valid_sorted[i].first, active_slots);
+
+			// Zusammenfassung
+			Log("\n=== ERGEBNIS size=0x%X ===", ps);
+			if (!pos_sorted.empty()) Log("player::pos    = 0x%04X  (%d slots bewegt)", pos_sorted[0].second, pos_sorted[0].first);
+			else Log("player::pos    = NICHT GEFUNDEN (niemand bewegt sich?)");
+			if (!team_sorted.empty()) Log("player::team   = 0x%04X  (%d slots)", team_sorted[0].second, team_sorted[0].first);
+			if (!valid_sorted.empty()) Log("player::valid  = 0x%04X  (%d slots)", valid_sorted[0].second, valid_sorted[0].first);
+
+			// Wenn pos gefunden, diesen Size nehmen und aufhoeren
+			if (!pos_sorted.empty() && pos_sorted[0].first >= 5) {
+				Log("\n[+] Struct size 0x%X sieht gut aus, breche ab.", ps);
+				break;
+			}
 		}
 	}
+	done:
 
 	Log("Fertig. Bitte cod-probe.log schicken.");
 	VMMDLL_Close(ctx.h);
