@@ -501,21 +501,18 @@ inline void update_state(EspState& s)
 	s.refdef = cod::rd<cod::RefDef>(s.fn, s.ctx, rd);
 	if (s.refdef.width <= 0 || s.refdef.height <= 0) return;
 
-	s.camera = cod::decrypt_camera_origin(s.fn, s.ctx, s.base + cod::camera::base);
-	if (!cod::plausible_pos(s.camera))
-		s.camera = cod::rd<cod::Vec3>(s.fn, s.ctx, s.base + cod::camera::base + 0x1F4);
-
-	const cod::Vec2 angles = cod::rd<cod::Vec2>(s.fn, s.ctx,
-		s.base + cod::camera::base + cod::camera::angles_b);
+	const auto camPtr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::camera::base);
+	s.camera = cod::read_camera_pos(s.fn, s.ctx, camPtr);
+	const cod::Vec2 angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
 	s.camera_yaw = angles.y;
 
-	s.local_index = cod::rd<std::int32_t>(s.fn, s.ctx, s.client_info + cod::local::index);
+	s.local_index = cod::read_local_index(s.fn, s.ctx, s.client_info);
 
-	// lokales team einmal lesen
+	// lokales team einmal lesen (team ist 1 Byte!)
 	if (s.local_index >= 0 && s.local_index < cod::kMaxSlots) {
 		const std::uint64_t lp = s.client_base
 			+ static_cast<std::uint64_t>(s.local_index) * cod::player::size;
-		s.local_team = cod::rd<std::int32_t>(s.fn, s.ctx, lp + cod::player::team);
+		s.local_team = cod::rd<std::uint8_t>(s.fn, s.ctx, lp + cod::player::team);
 	} else {
 		s.local_team = 0;
 	}
@@ -548,19 +545,22 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 		const std::uint64_t p = s.client_base + static_cast<std::uint64_t>(slot) * cod::player::size;
 
-		if (!cod::rd<std::uint32_t>(s.fn, s.ctx, p + cod::player::valid)) {
+		if (!cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::valid)) {
 			if (s.tracker) s.tracker->Forget(slot);
 			continue;
 		}
 
-		// alive-check ueber name_array
-		const std::uint64_t name_entry = s.base + cod::name_array::ptr
-			+ static_cast<std::uint64_t>(slot) * cod::name_array::size;
-		const int alive = cod::rd<std::int32_t>(s.fn, s.ctx, name_entry + cod::name_array::entry_alive);
+		// alive-check ueber name_array (ptr ist ein Global-Zeiger, nicht direkt)
+		const auto na_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::name_array::ptr);
+		// name_index aus dem Spieler-Struct lesen
+		const auto name_idx = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
+		const std::uint64_t name_entry = cod::is_heap(na_base) && name_idx >= 0
+			? na_base + static_cast<std::uint64_t>(name_idx) * cod::name_array::size : 0;
+		const int alive = name_entry ? cod::rd<std::int32_t>(s.fn, s.ctx, name_entry + cod::name_array::entry_alive) : 1;
 		if (alive == 0) continue; // toter spieler: nicht zeichnen
 
-		// team
-		const auto team = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::team);
+		// team (1 Byte!)
+		const auto team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
 		const bool is_teammate = (team == s.local_team && team != 0);
 		if (is_teammate && zx::b_ignore_team) continue;
 
@@ -625,16 +625,15 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 				col4a(zx::b_esp_skel_col, alpha), zx::f_skel_thick);
 		}
 
-		// --- healthbar ---
-		if (zx::b_esp_health) {
+		// --- healthbar --- (health aus name_array, Band 0-250)
+		if (zx::b_esp_health && name_entry) {
 			const int hp = cod::rd<std::int32_t>(s.fn, s.ctx, name_entry + cod::name_array::entry_health);
-			draw_healthbar(dl, box, hp, 100);
+			const int safe_hp = (hp >= 0 && hp <= 250) ? hp : 0;
+			draw_healthbar(dl, box, safe_hp, 150); // max 150 mit Perk
 		}
 
-		// --- plates ---
-		if (zx::b_esp_plates) {
-			// plates: aus dem player-health bereich, normalerweise health / 50 ueber 100
-			// vereinfacht: lese health, plates = (health - 100) / 50, capped bei 3
+		// --- plates --- (health > 100 = Platten)
+		if (zx::b_esp_plates && name_entry) {
 			const int hp = cod::rd<std::int32_t>(s.fn, s.ctx, name_entry + cod::name_array::entry_health);
 			const int plates = hp > 100 ? (hp - 100) / 50 : 0;
 			draw_plates(dl, box, plates > 3 ? 3 : plates, col4a(zx::b_esp_plates_col, alpha));
@@ -645,7 +644,7 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		const float text_x = box.x + box.w * 0.5f;
 
 		// --- name ---
-		if (zx::b_esp_name) {
+		if (zx::b_esp_name && name_entry) {
 			char name[33] = {};
 			s.fn(s.ctx, name_entry + cod::name_array::entry_name, name, 32);
 			for (char& c : name) if (c && (c < 32 || c > 126)) c = '?';
