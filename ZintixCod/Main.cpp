@@ -250,10 +250,19 @@ int main(int, char**)
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        // Status text
-        char st[128];
-        snprintf(st, sizeof(st), "ZINTIX | %s | players=%d | local=%d",
-            g_esp_valid ? "ESP OK" : "WARTET", g_player_count, g_local_idx);
+        // CROSSHAIR: gruenes Kreuz in der Mitte — muss auf dem Spiel-Fadenkreuz liegen!
+        // Wenn es NICHT auf dem Fadenkreuz liegt, ist das Overlay verschoben.
+        float cx = g_screen_w / 2.0f, cy = g_screen_h / 2.0f;
+        dl->AddLine(ImVec2(cx - 10, cy), ImVec2(cx + 10, cy), IM_COL32(0, 255, 0, 200), 1.0f);
+        dl->AddLine(ImVec2(cx, cy - 10), ImVec2(cx, cy + 10), IM_COL32(0, 255, 0, 200), 1.0f);
+
+        // Status
+        char st[256];
+        snprintf(st, sizeof(st), "ZINTIX | %s | p=%d | origin=(%.0f,%.0f,%.0f) | fwd=(%.2f,%.2f,%.2f) | fov=(%.2f,%.2f)",
+            g_esp_valid ? "OK" : "WAIT", g_player_count,
+            g_local_pos.x, g_local_pos.y, g_local_pos.z,
+            g_refdef.axis[0].x, g_refdef.axis[0].y, g_refdef.axis[0].z,
+            g_refdef.fov.x, g_refdef.fov.y);
         dl->AddText(ImVec2(11, 11), IM_COL32(0, 0, 0, 200), st);
         dl->AddText(ImVec2(10, 10), IM_COL32(47, 155, 255, 255), st);
 
