@@ -150,122 +150,103 @@ inline bool send_makcu_controller(float dx, float dy)
 	return makcu::move(cx, cy);
 }
 
-// --- auto-detect ---
+// --- auto-detect (SetupAPI, aus ROB-RUN) ---
 
-// probe: port oeffnen, daten senden, antwort lesen, port schliessen
-inline int probe_port(const char* port, int baud, const void* send_data, int send_len,
-	void* recv_buf, int recv_max, int wait_ms = 100)
+#include <setupapi.h>
+#include <devguid.h>
+#pragma comment(lib, "setupapi.lib")
+
+struct PortInfo { char port[16]; char name[256]; };
+
+inline int enum_ports(PortInfo* out, int max_ports)
 {
-	HANDLE h = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (h == INVALID_HANDLE_VALUE) return -1;
+	int count = 0;
+	HDEVINFO devices = SetupDiGetClassDevsA(&GUID_DEVCLASS_PORTS, nullptr, nullptr, DIGCF_PRESENT);
+	if (devices == INVALID_HANDLE_VALUE) return 0;
+	SP_DEVINFO_DATA device{}; device.cbSize = sizeof(device);
+	for (DWORD i = 0; SetupDiEnumDeviceInfo(devices, i, &device) && count < max_ports; ++i) {
+		char friendly[256] = {}, port[64] = {};
+		DWORD size = sizeof(port), type = 0;
+		SetupDiGetDeviceRegistryPropertyA(devices, &device, SPDRP_FRIENDLYNAME, nullptr,
+			(PBYTE)friendly, sizeof(friendly) - 1, nullptr);
+		HKEY key = SetupDiOpenDevRegKey(devices, &device, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+		if (key == INVALID_HANDLE_VALUE) continue;
+		auto code = RegQueryValueExA(key, "PortName", nullptr, &type, (LPBYTE)port, &size);
+		RegCloseKey(key);
+		if (code != ERROR_SUCCESS || type != REG_SZ || strncmp(port, "COM", 3) != 0) continue;
+		strncpy(out[count].port, port, 15);
+		strncpy(out[count].name, friendly, 255);
+		count++;
+	}
+	SetupDiDestroyDeviceInfoList(devices);
+	return count;
+}
 
+inline bool probe_km_version(const char* full_port, int baud)
+{
+	HANDLE h = CreateFileA(full_port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) return false;
 	DCB dcb{}; dcb.DCBlength = sizeof(dcb);
 	GetCommState(h, &dcb);
 	dcb.BaudRate = static_cast<DWORD>(baud);
 	dcb.ByteSize = 8; dcb.Parity = NOPARITY; dcb.StopBits = ONESTOPBIT;
 	dcb.fDtrControl = DTR_CONTROL_ENABLE;
 	SetCommState(h, &dcb);
-
-	COMMTIMEOUTS to{}; to.ReadTotalTimeoutConstant = static_cast<DWORD>(wait_ms);
-	to.WriteTotalTimeoutConstant = 50;
+	COMMTIMEOUTS to{}; to.ReadTotalTimeoutConstant = 300; to.WriteTotalTimeoutConstant = 100;
 	SetCommTimeouts(h, &to);
-
-	// flush
 	PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
-
+	const char* cmd = "km.version()\r\n";
 	DWORD written = 0;
-	if (send_data && send_len > 0)
-		WriteFile(h, send_data, static_cast<DWORD>(send_len), &written, nullptr);
-
-	DWORD rd = 0;
-	ReadFile(h, recv_buf, static_cast<DWORD>(recv_max), &rd, nullptr);
+	WriteFile(h, cmd, (DWORD)strlen(cmd), &written, nullptr);
+	char buf[128] = {}; DWORD rd = 0;
+	ReadFile(h, buf, sizeof(buf) - 1, &rd, nullptr);
 	CloseHandle(h);
-	return static_cast<int>(rd);
+	return rd > 0;
 }
 
-// erkennt welches device an einem port haengt, gibt device-typ zurueck (0-5) oder -1
-inline int identify_device(const char* port)
-{
-	uint8_t buf[64] = {};
-
-	// 1. KMBox B+: status-paket senden (0xAA 0x00 + 7 nullen + checksum=0xAA)
-	{
-		uint8_t pkt[10] = { 0xAA, 0x00, 0,0,0,0,0,0,0, 0xAA };
-		int n = probe_port(port, 115200, pkt, 10, buf, sizeof(buf), 150);
-		if (n >= 2 && buf[0] == 0xAA) {
-			printf("[AIM] %s: KMBox B+ erkannt\n", port);
-			return 0;
-		}
-	}
-
-	// 2. Makcu (binaer): header 0x5A, status query
-	{
-		uint8_t pkt[8] = { 0x5A, 0x00, 0,0,0,0,0, 0x5A };
-		int n = probe_port(port, 115200, pkt, 8, buf, sizeof(buf), 150);
-		if (n >= 2 && buf[0] == 0x5A) {
-			printf("[AIM] %s: Makcu erkannt\n", port);
-			return 2;
-		}
-	}
-
-	// 3. Makcu Controller (text): km.move(0,0) senden, pruefen ob port antwortet ohne fehler
-	{
-		const char* cmd = "km.move(0,0)\r\n";
-		int n = probe_port(port, 115200, cmd, (int)strlen(cmd), buf, sizeof(buf), 200);
-		// makcu controller antwortet normalerweise nicht auf move, aber akzeptiert es ohne fehler
-		// zweiter versuch: km.version() oder aehnlich
-		const char* ver = "km.version()\r\n";
-		n = probe_port(port, 115200, ver, (int)strlen(ver), buf, sizeof(buf), 200);
-		if (n > 0) {
-			// irgendeine textantwort = makcu controller oder kmbox net
-			buf[n < 63 ? n : 63] = '\0';
-			if (strstr((char*)buf, "km") || strstr((char*)buf, "makcu") || strstr((char*)buf, "Makcu") || n >= 2) {
-				printf("[AIM] %s: Makcu Controller erkannt (%d bytes: %.32s)\n", port, n, (char*)buf);
-				return 5;
-			}
-		}
-	}
-
-	// 4. Arduino: "?\n" senden, arduino antwortet typischerweise mit text
-	{
-		const char* cmd = "?\n";
-		int n = probe_port(port, 9600, cmd, 2, buf, sizeof(buf), 300);
-		if (n > 0) {
-			printf("[AIM] %s: Arduino erkannt (%d bytes)\n", port, n);
-			return 3;
-		}
-		// nochmal mit 115200
-		n = probe_port(port, 115200, cmd, 2, buf, sizeof(buf), 300);
-		if (n > 0) {
-			printf("[AIM] %s: Arduino erkannt @ 115200 (%d bytes)\n", port, n);
-			zx::i_aimdev_baud = 0; // 115200
-			return 3;
-		}
-	}
-
-	return -1;
-}
-
-// scannt COM3-COM20, identifiziert das erste erkannte device
 inline int auto_detect_device(char* found_port, int port_buf_size)
 {
-	printf("[AIM] Auto-Detect: scanne COM3-COM20...\n");
-	for (int i = 1; i <= 20; ++i) {
-		char port[32];
-		snprintf(port, sizeof(port), "\\\\.\\COM%d", i);
+	PortInfo ports[32];
+	int n = enum_ports(ports, 32);
+	printf("[AIM] Auto-Detect: %d COM-Port(s) gefunden\n", n);
+	for (int i = 0; i < n; ++i)
+		printf("[AIM]   %s: %s\n", ports[i].port, ports[i].name);
 
-		// port erreichbar?
-		HANDLE h = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (h == INVALID_HANDLE_VALUE) continue;
-		CloseHandle(h);
+	for (int i = 0; i < n; ++i) {
+		char upper[256] = {};
+		for (int j = 0; j < 255 && ports[i].name[j]; ++j)
+			upper[j] = (char)toupper((unsigned char)ports[i].name[j]);
+		char full[32]; snprintf(full, sizeof(full), "\\\\.\\%s", ports[i].port);
 
-		printf("[AIM] COM%d gefunden, identifiziere...\n", i);
-		int dev = identify_device(port);
-		if (dev >= 0) {
-			snprintf(found_port, port_buf_size, "COM%d", i);
-			return dev;
+		if (strstr(upper, "CH343") || strstr(upper, "CP210")) {
+			if (probe_km_version(full, 115200) || probe_km_version(full, 4000000)) {
+				printf("[AIM] %s: Makcu Controller (%s)\n", ports[i].port, ports[i].name);
+				strncpy(found_port, ports[i].port, port_buf_size - 1);
+				return 5;
+			}
+			printf("[AIM] %s: Makcu binaer (%s)\n", ports[i].port, ports[i].name);
+			strncpy(found_port, ports[i].port, port_buf_size - 1);
+			return 2;
+		}
+		if (strstr(upper, "CH340")) {
+			printf("[AIM] %s: KMBox (%s)\n", ports[i].port, ports[i].name);
+			strncpy(found_port, ports[i].port, port_buf_size - 1);
+			return 0;
+		}
+		if (strstr(upper, "ARDUINO") || strstr(upper, "MEGA") || strstr(upper, "UNO")) {
+			printf("[AIM] %s: Arduino (%s)\n", ports[i].port, ports[i].name);
+			strncpy(found_port, ports[i].port, port_buf_size - 1);
+			return 3;
+		}
+	}
+	// fallback: alle USB-serial proben
+	for (int i = 0; i < n; ++i) {
+		char full[32]; snprintf(full, sizeof(full), "\\\\.\\%s", ports[i].port);
+		if (probe_km_version(full, 115200) || probe_km_version(full, 4000000)) {
+			printf("[AIM] %s: Device per Probe (%s)\n", ports[i].port, ports[i].name);
+			strncpy(found_port, ports[i].port, port_buf_size - 1);
+			return 5;
 		}
 	}
 	printf("[AIM] Kein Device erkannt\n");

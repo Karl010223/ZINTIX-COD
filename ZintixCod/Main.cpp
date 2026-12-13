@@ -176,10 +176,11 @@ static void dma_thread_fn()
             valid_slots[valid_count++] = { i, cb + (std::uint64_t)i * cod::player::size, slots[i].pos_ptr };
         }
 
-        // pos + health + name + bone_ptr in einem Scatter
+        // pos + health + name + alive + bone_ptr in einem Scatter
         struct DetailData {
             cod::Vec3 pos;
             int32_t health;
+            int32_t alive; // aus name_array, 0 = tot
             char name[37];
             uint64_t bone_mtx;
         };
@@ -194,6 +195,7 @@ static void dma_thread_fn()
                 if (cod::is_heap(na_base) && slots[i].name_idx >= 0 && slots[i].name_idx < 1000) {
                     auto ne = na_base + (uint64_t)slots[i].name_idx * cod::name_array::size;
                     VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health, nullptr);
+                    VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_alive, 4, (PBYTE)&details[i].alive, nullptr);
                     VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name, nullptr);
                 }
                 if (cod::is_heap(bone_base)) {
@@ -236,6 +238,7 @@ static void dma_thread_fn()
             auto& pl = snap.players[i];
             auto& d = details[i];
             if (!cod::plausible_pos(d.pos)) continue;
+            if (!d.alive) continue; // tote spieler sofort rausfiltern
 
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
@@ -449,7 +452,10 @@ int main(int, char**)
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
 
-        if (GetAsyncKeyState(zx::key_menu) & 1) {
+        // key-down tracking statt & 1 (zuverlaessiger mit 2. PC keyboard)
+        static bool menu_key_was_down = false;
+        bool menu_key_down = (GetAsyncKeyState(zx::key_menu) & 0x8000) != 0;
+        if (menu_key_down && !menu_key_was_down) {
             g_menu = !g_menu;
             LONG ex = GetWindowLongW(g_hwnd, GWL_EXSTYLE);
             if (g_menu) {
@@ -459,6 +465,7 @@ int main(int, char**)
                 SetWindowLongW(g_hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
             }
         }
+        menu_key_was_down = menu_key_down;
         ImGui::GetIO().MouseDrawCursor = g_menu;
 
         const auto& snap = g_snap[g_front.load(std::memory_order_acquire)];
