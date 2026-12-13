@@ -156,13 +156,15 @@ struct code {
 struct Vec2 { float x, y; };
 struct Vec3 { float x, y, z; };
 struct Key3 { std::int32_t ref0, ref1, ref2; };
+// RefDef: 72 Bytes. Vec3Mem = 3 floats OHNE Padding (kein 4. float!).
+// axis: forward=0x24, right=0x30, up=0x3C.
+// vieworg bei 0x18 ist Muell (Dev: inf/riesenwerte), NICHT benutzen.
 struct RefDef {
     std::int32_t x, y, width, height; // 0x00: 16 bytes
-    Vec2 fov;                          // 0x10: 8 bytes (tanHalfFov)
-    Vec3 viewOrg;                      // 0x18: 12 bytes — viewOrigin (evtl. Kamera-Position)
-    Vec3 viewOrg2;                     // 0x24: 12 bytes — zweiter viewOrg oder padding
-    Vec3 axis[3];                      // 0x30: viewaxis[0..2] (je 12 bytes)
-};
+    Vec2 fov;                          // 0x10: 8 bytes (direkter Divisor, KEIN tan())
+    Vec3 vieworg;                      // 0x18: 12 bytes — NICHT BENUTZEN (Muell)
+    Vec3 axis[3];                      // 0x24: [0]=forward, [1]=right, [2]=up
+}; // 0x48 = 72 bytes
 
 using ReadFn = bool(*)(void* ctx, std::uint64_t addr, void* dst, std::size_t size);
 template <typename T>

@@ -182,17 +182,25 @@ int main(int, char**)
                 if (rd.width > 0 && rd.height > 0) g_refdef = rd;
             }
 
-            // Local index + team + POSITION (als Origin!)
+            // Camera: camera_base + camera_pos (Dev-Doku, unverschluesselt, 2 Schritte)
+            auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
+            if (camBase != 0 && cod::is_heap(camBase)) {
+                auto cam = cod::rd<cod::Vec3>(dma_read, nullptr, camBase + cod::camera::pos);
+                if (cod::plausible_pos(cam)) g_local_pos = cam;
+            }
+
+            // Fallback: lokaler Spieler als Origin wenn Camera leer
             g_local_idx = cod::read_local_index(dma_read, nullptr, g_ci);
             if (g_local_idx >= 0 && g_local_idx < 155) {
                 auto lp = g_cb + (std::uint64_t)g_local_idx * cod::player::size;
                 g_local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
 
-                // Origin = lokaler Spieler Position (gleicher Weg wie andere Spieler)
-                auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
-                if (cod::is_heap(pp)) {
-                    auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
-                    if (cod::plausible_pos(pos)) g_local_pos = pos;
+                if (!cod::plausible_pos(g_local_pos)) {
+                    auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
+                    if (cod::is_heap(pp)) {
+                        auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
+                        if (cod::plausible_pos(pos)) { pos.z += 60.0f; g_local_pos = pos; }
+                    }
                 }
             }
 
@@ -262,9 +270,7 @@ int main(int, char**)
 
         // ESP zeichnen
         if (g_esp_valid) {
-            // Origin = lokaler Spieler + Augenhoehe (~60 Zoll)
-            cod::Vec3 origin = g_local_pos;
-            origin.z += 60.0f;
+            const cod::Vec3& origin = g_local_pos; // Camera-Position (oder Spieler+60 Fallback)
             int drawn = 0;
 
             for (int i = 0; i < 155; ++i) {
@@ -288,9 +294,10 @@ int main(int, char**)
                 static DWORD last_log = 0;
                 if (drawn == 0 && now - last_log > 2000) {
                     last_log = now;
-                    printf("[W2S] origin=(%.0f,%.0f,%.0f) player=(%.0f,%.0f,%.0f) scr=(%.0f,%.0f) dist=%.0fm refRes=%dx%d\n",
-                        origin.x, origin.y, origin.z, pl.pos.x, pl.pos.y, pl.pos.z, sf.x, sf.y, pl.dist,
-                        g_refdef.width, g_refdef.height);
+                    printf("[W2S] cam=(%.0f,%.0f,%.0f) pl=(%.0f,%.0f,%.0f) scr=(%.0f,%.0f) d=%.0fm ref=%dx%d fov=(%.2f,%.2f)\n",
+                        origin.x, origin.y, origin.z, pl.pos.x, pl.pos.y, pl.pos.z,
+                        sf.x, sf.y, pl.dist, g_refdef.width, g_refdef.height,
+                        g_refdef.fov.x, g_refdef.fov.y);
                 }
 
                 // Punkt IMMER

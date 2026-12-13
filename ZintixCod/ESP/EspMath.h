@@ -1,5 +1,8 @@
-// ESP-Mathematik: W2S, Box-Berechnung, Bone-Positionen.
-// Rein mathematisch, keine Render-Abhaengigkeit.
+// ESP-Mathematik: W2S nach Dev-Doku (Build 0x6B0296AE).
+// RefDef: 72 Bytes, axis bei 0x24 (forward=0, right=1, up=2).
+// Vorzeichen: MINUS (1.0 - x/fov/z), nicht plus.
+// fov ist Divisor, kein Winkel — kein tan().
+// Camera aus camera_base + camera_pos, vieworg ist Muell.
 #pragma once
 #include "CodSDK.h"
 #include <cmath>
@@ -9,80 +12,47 @@ namespace esp {
 
 struct Vec2i { float x, y; };
 
-// world_to_screen: RefDef-basierte Projektion.
-// axis[0] = viewOrigin, axis[1] = forward, axis[2] = right.
-// up wird per cross-product berechnet.
-inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out)
-{
-	const cod::Vec3& origin  = ref.axis[0];
-	const cod::Vec3& forward = ref.axis[1];
-	const cod::Vec3& right   = ref.axis[2];
+// Overlay-Groesse (von Main.cpp gesetzt)
+inline int g_overlay_w = 1920, g_overlay_h = 1080;
 
-	// up = forward x right
-	const cod::Vec3 up = {
-		forward.y * right.z - forward.z * right.y,
-		forward.z * right.x - forward.x * right.z,
-		forward.x * right.y - forward.y * right.x
-	};
-
-	const cod::Vec3 d = {
-		world.x - origin.x,
-		world.y - origin.y,
-		world.z - origin.z
-	};
-
-	const float dot_fwd = d.x * forward.x + d.y * forward.y + d.z * forward.z;
-	if (dot_fwd < 0.1f) return false;
-
-	const float dot_right = d.x * right.x + d.y * right.y + d.z * right.z;
-	const float dot_up    = d.x * up.x    + d.y * up.y    + d.z * up.z;
-
-	const float cx = static_cast<float>(ref.width)  * 0.5f;
-	const float cy = static_cast<float>(ref.height) * 0.5f;
-
-	out.x = cx + dot_right * (cx / (ref.fov.x * dot_fwd));
-	out.y = cy - dot_up    * (cy / (ref.fov.y * dot_fwd));
-	return true;
-}
-
-// W2S: axis[0]=forward, RIGHT+UP berechnet. Overlay-Aufloesung statt Spiel-Aufloesung.
-inline int g_overlay_w = 1920, g_overlay_h = 1080; // von Main.cpp gesetzt
-
+// W2S nach Dev-Doku: exakte Formel aus der Engine.
+// Projiziert auf refdef-Aufloesung, skaliert danach auf Overlay.
 inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
 {
-	const cod::Vec3& forward = ref.axis[0];
+	if (ref.fov.x == 0.f || ref.fov.y == 0.f) return false;
 
-	// RIGHT = forward x (0,0,1)
-	float fy = forward.y, fx = forward.x;
-	float rlen = std::sqrt(fy*fy + fx*fx);
-	if (rlen < 0.001f) return false;
-	const cod::Vec3 right = { fy/rlen, -fx/rlen, 0.0f };
+	const float breite = ref.width  > 0 ? static_cast<float>(ref.width)  : static_cast<float>(g_overlay_w);
+	const float hoehe  = ref.height > 0 ? static_cast<float>(ref.height) : static_cast<float>(g_overlay_h);
+	if (breite <= 0.f || hoehe <= 0.f) return false;
 
-	// UP = right x forward
-	const cod::Vec3 up = {
-		right.y * forward.z - right.z * forward.y,
-		right.z * forward.x - right.x * forward.z,
-		right.x * forward.y - right.y * forward.x
-	};
-
-	const cod::Vec3 d = {
+	// Delta: Welt - Kamera
+	const cod::Vec3 lokal = {
 		world.x - cam.x,
 		world.y - cam.y,
 		world.z - cam.z
 	};
 
-	const float dot_fwd = d.x * forward.x + d.y * forward.y + d.z * forward.z;
-	if (dot_fwd < 0.1f) return false;
+	// Skalarprodukte mit den drei Achsen
+	const float x = lokal.x * ref.axis[1].x + lokal.y * ref.axis[1].y + lokal.z * ref.axis[1].z; // RIGHT
+	const float y = lokal.x * ref.axis[2].x + lokal.y * ref.axis[2].y + lokal.z * ref.axis[2].z; // UP
+	const float z = lokal.x * ref.axis[0].x + lokal.y * ref.axis[0].y + lokal.z * ref.axis[0].z; // FORWARD
 
-	const float dot_right = d.x * right.x + d.y * right.y + d.z * right.z;
-	const float dot_up    = d.x * up.x    + d.y * up.y    + d.z * up.z;
+	if (z < 0.01f) return false; // hinter der Kamera
 
-	// OVERLAY-Aufloesung benutzen, nicht Spiel-Aufloesung (DMA: anderer PC)
-	const float cx = static_cast<float>(g_overlay_w) * 0.5f;
-	const float cy = static_cast<float>(g_overlay_h) * 0.5f;
+	const float zInv = 1.0f / z;
 
-	out.x = cx + dot_right * (cx / (ref.fov.x * dot_fwd));
-	out.y = cy - dot_up    * (cy / (ref.fov.y * dot_fwd));
+	// MINUS-Vorzeichen! (1.0 - ...), nicht plus. Mit plus ist ESP gespiegelt.
+	float sx = (breite * 0.5f) * (1.0f - (x / ref.fov.x * zInv));
+	float sy = (hoehe  * 0.5f) * (1.0f - (y / ref.fov.y * zInv));
+
+	if (!std::isfinite(sx) || !std::isfinite(sy)) return false;
+
+	// Skalierung auf Overlay-Aufloesung (falls Spiel andere Aufloesung hat)
+	sx *= static_cast<float>(g_overlay_w) / breite;
+	sy *= static_cast<float>(g_overlay_h) / hoehe;
+
+	out.x = sx;
+	out.y = sy;
 
 	if (out.x < -500 || out.x > g_overlay_w + 500 || out.y < -500 || out.y > g_overlay_h + 500)
 		return false;
@@ -91,8 +61,6 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 }
 
 // bone-position aus bone_base lesen.
-// validiert jeden schritt und gibt 0/0/0 zurueck wenn irgendwas nicht stimmt.
-// fallback: wenn bone-daten unplausibel sind, wird player_pos + hoehe benutzt.
 inline cod::Vec3 get_bone_pos(cod::ReadFn fn, void* ctx, std::uint64_t bone_base,
 	int slot, int bone_id, const cod::Vec3& player_pos)
 {
@@ -105,35 +73,28 @@ inline cod::Vec3 get_bone_pos(cod::ReadFn fn, void* ctx, std::uint64_t bone_base
 	const std::uint64_t mtx = cod::rd<std::uint64_t>(fn, ctx, bone_ptr + cod::bone::base_pos);
 	if (!cod::is_heap(mtx)) return pos;
 
-	// CoD bone-matrix: 3x4 column-major pro bone, 0x20 bytes pro eintrag.
-	// position ist bei offsets +0x0C (x), +0x1C (y), +0x2C (z) relativ zum eintrag.
-	// diese werte sind deltas relativ zur spieler-position.
 	const std::uint64_t entry = mtx + static_cast<std::uint64_t>(bone_id) * 0x20;
 
 	const float bx = cod::rd<float>(fn, ctx, entry + 0x0C);
 	const float by = cod::rd<float>(fn, ctx, entry + 0x1C);
 	const float bz = cod::rd<float>(fn, ctx, entry + 0x2C);
 
-	// plausibilitaet: bone-offsets sollten nicht absurd gross sein (< 200 zoll vom spieler)
 	if (std::fabs(bx) > 200.0f || std::fabs(by) > 200.0f || std::fabs(bz) > 200.0f)
-		return pos; // unplausibel — caller nutzt stance-basierte hoehe
+		return pos;
 
 	pos.x = player_pos.x + bx;
 	pos.y = player_pos.y + by;
 	pos.z = player_pos.z + bz;
 
-	// finaler check: resultat muss auch plausibel sein
 	if (!cod::plausible_pos(pos)) return cod::Vec3{};
 	return pos;
 }
 
-// bone-position mit automatischem fallback auf stance-hoehe
 inline cod::Vec3 get_bone_pos_safe(cod::ReadFn fn, void* ctx, std::uint64_t bone_base,
 	int slot, int bone_id, const cod::Vec3& player_pos, float stance_height)
 {
 	const cod::Vec3 bp = get_bone_pos(fn, ctx, bone_base, slot, bone_id, player_pos);
 	if (cod::plausible_pos(bp)) return bp;
-	// fallback: spielerposition + hoehe je nach knochen
 	cod::Vec3 fb = player_pos;
 	switch (bone_id) {
 		case cod::bone::head:   fb.z += stance_height; break;
@@ -145,12 +106,11 @@ inline cod::Vec3 get_bone_pos_safe(cod::ReadFn fn, void* ctx, std::uint64_t bone
 	return fb;
 }
 
-// 2D-box aus kopf- und fuss-position berechnen.
 struct Box2D { float x, y, w, h; bool valid; };
-inline Box2D calc_box(const cod::RefDef& ref, const cod::Vec3& head, const cod::Vec3& feet)
+inline Box2D calc_box(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& head, const cod::Vec3& feet)
 {
 	Vec2i sh{}, sf{};
-	if (!w2s(ref, head, sh) || !w2s(ref, feet, sf))
+	if (!w2s_cam(ref, cam, head, sh) || !w2s_cam(ref, cam, feet, sf))
 		return { 0, 0, 0, 0, false };
 	const float h = sf.y - sh.y;
 	if (h < 2.0f) return { 0, 0, 0, 0, false };
