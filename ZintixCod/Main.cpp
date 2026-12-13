@@ -142,18 +142,20 @@ bool create_overlay(int x, int y, int w, int h)
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = L"ZintixOverlay";
     RegisterClassExW(&wc);
 
-    // Starte OHNE WS_EX_TRANSPARENT (Menu ist anfangs offen)
+    // NUR WS_EX_TOPMOST + WS_EX_NOACTIVATE. KEIN WS_EX_LAYERED!
+    // Transparenz kommt NUR von DwmExtendFrameIntoClientArea + Clear(0,0,0,0)
     g_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
-        L"ZintixOverlay", L"", WS_POPUP,
+        WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        L"ZintixOverlay", L"Zintix", WS_POPUP,
         x, y, w, h, nullptr, nullptr, wc.hInstance, nullptr);
     if (!g_hwnd) return false;
 
-    SetLayeredWindowAttributes(g_hwnd, RGB(0, 0, 0), 255, LWA_ALPHA);
-    MARGINS margins = { -1 };
+    // DWM macht per-pixel alpha (KEIN SetLayeredWindowAttributes!)
+    MARGINS margins = { -1, -1, -1, -1 };
     DwmExtendFrameIntoClientArea(g_hwnd, &margins);
 
     // streamproof
@@ -168,27 +170,27 @@ bool create_overlay(int x, int y, int w, int h)
     sd.BufferCount = 2;
     sd.BufferDesc.Width = w;
     sd.BufferDesc.Height = h;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; // BGRA fuer DWM Kompatibilitaet
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.OutputWindow = g_hwnd;
     sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 
     D3D_FEATURE_LEVEL fl;
     if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-        nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_device, &fl, &g_devctx)))
+        nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_device, &fl, &g_devctx))) {
+        printf("[ERROR] D3D11 init fehlgeschlagen\n");
         return false;
+    }
 
     ID3D11Texture2D* back = nullptr;
     g_swap->GetBuffer(0, IID_PPV_ARGS(&back));
     g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
     back->Release();
 
-    ShowWindow(g_hwnd, SW_SHOW);
+    ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     UpdateWindow(g_hwnd);
-    SetForegroundWindow(g_hwnd);
     return true;
 }
 
@@ -373,18 +375,19 @@ int main(int, char**)
         }
         if (!g_running) break;
 
-        // Menu toggle
+        // Menu toggle (INSERT)
         if (GetAsyncKeyState(zx::key_menu) & 1) {
             g_menu_open = !g_menu_open;
-            LONG style = GetWindowLongW(g_hwnd, GWL_EXSTYLE);
             if (g_menu_open) {
-                style &= ~WS_EX_TRANSPARENT;
-                SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
+                // Klickbar machen: TRANSPARENT entfernen, Fokus holen
+                SetWindowLongW(g_hwnd, GWL_EXSTYLE,
+                    GetWindowLongW(g_hwnd, GWL_EXSTYLE) & ~WS_EX_TRANSPARENT & ~WS_EX_NOACTIVATE);
                 SetForegroundWindow(g_hwnd);
                 SetFocus(g_hwnd);
             } else {
-                style |= WS_EX_TRANSPARENT;
-                SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
+                // Click-through: TRANSPARENT + NOACTIVATE
+                SetWindowLongW(g_hwnd, GWL_EXSTYLE,
+                    GetWindowLongW(g_hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
             }
             printf("[MENU] %s\n", g_menu_open ? "OFFEN" : "ZU");
         }
@@ -464,15 +467,19 @@ int main(int, char**)
         }
 
         ImGui::Render();
-        const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; // transparent!
         g_devctx->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_devctx->ClearRenderTargetView(g_rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swap->Present(zx::b_vsync ? 1 : 0, 0);
+        g_swap->Present(1, 0); // VSync AN fuer stabiles Rendering
 
-        // Frame limiter
-        if (!zx::b_vsync && zx::i_fps > 0) {
-            Sleep(1000 / zx::i_fps);
+        // Overlay immer oben halten
+        static DWORD last_topmost = 0;
+        DWORD tn = GetTickCount();
+        if (tn - last_topmost > 1000) {
+            last_topmost = tn;
+            SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 
