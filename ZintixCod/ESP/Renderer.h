@@ -273,6 +273,66 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 	dl->AddCircleFilled(ImVec2(radar_x + rx, radar_y + ry), vis ? 4.0f : 3.0f, col);
 }
 
+// --- state (muss vor render-funktionen stehen) ---
+
+struct EspState {
+	cod::ReadFn   fn = nullptr;
+	void*         ctx = nullptr;
+	std::uint64_t base = 0;
+	std::uint64_t peb = 0;
+	cod::CullTracker* tracker = nullptr;
+	std::uint64_t client_info = 0;
+	std::uint64_t client_base = 0;
+	std::uint64_t bone_base = 0;
+	cod::RefDef   refdef{};
+	cod::Vec3     camera{};
+	float         camera_yaw = 0.0f;
+	int           local_index = -1;
+	int           local_team = 0;
+	bool          valid = false;
+};
+
+// einmal pro frame: dekryptiert alle basis-pointer
+inline void update_state(EspState& s)
+{
+	s.valid = false;
+	if (!s.fn || !s.base || !s.peb) return;
+
+	s.client_info = cod::decrypt_client_info(s.fn, s.ctx, s.base, s.peb);
+	if (!cod::is_heap(s.client_info)) return;
+
+	s.client_base = cod::decrypt_client_base(s.fn, s.ctx, s.base, s.peb, s.client_info);
+	if (!cod::is_heap(s.client_base)) return;
+
+	s.bone_base = cod::decrypt_bone_base(s.fn, s.ctx, s.base, s.peb);
+
+	const std::uint64_t rd = cod::get_refdef_ptr(s.fn, s.ctx, s.base);
+	if (!cod::is_heap(rd)) return;
+	s.refdef = cod::rd<cod::RefDef>(s.fn, s.ctx, rd);
+	if (s.refdef.width <= 0 || s.refdef.height <= 0) return;
+
+	const auto camPtr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::camera::base);
+	s.camera = cod::read_camera_pos(s.fn, s.ctx, camPtr);
+	const cod::Vec2 angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
+	s.camera_yaw = angles.y;
+
+	s.local_index = cod::read_local_index(s.fn, s.ctx, s.client_info);
+
+	// lokales team einmal lesen (team ist 1 Byte!)
+	if (s.local_index >= 0 && s.local_index < cod::kMaxSlots) {
+		const std::uint64_t lp = s.client_base
+			+ static_cast<std::uint64_t>(s.local_index) * cod::player::size;
+		s.local_team = cod::rd<std::uint8_t>(s.fn, s.ctx, lp + cod::player::team);
+	} else {
+		s.local_team = 0;
+	}
+
+	s.valid = true;
+}
+
+// forward-declare fuer render_world
+inline void render_entities(const EspState& s, ImDrawList* dl);
+
 // --- world ESP: loot und world-objekte ---
 
 // loot-typ klassifikation ueber weapon_definitions index und item-flags.
@@ -461,63 +521,6 @@ inline void render_entities(const EspState& s, ImDrawList* dl)
 			draw_text_shadow(dl, screen.x + 8.0f, screen.y + 6.0f, IM_COL32(180, 180, 180, 200), buf);
 		}
 	}
-}
-
-// --- state ---
-
-struct EspState {
-	cod::ReadFn   fn = nullptr;
-	void*         ctx = nullptr;
-	std::uint64_t base = 0;
-	std::uint64_t peb = 0;
-	cod::CullTracker* tracker = nullptr;
-	std::uint64_t client_info = 0;
-	std::uint64_t client_base = 0;
-	std::uint64_t bone_base = 0;
-	cod::RefDef   refdef{};
-	cod::Vec3     camera{};
-	float         camera_yaw = 0.0f;
-	int           local_index = -1;
-	int           local_team = 0;
-	bool          valid = false;
-};
-
-// einmal pro frame: dekryptiert alle basis-pointer
-inline void update_state(EspState& s)
-{
-	s.valid = false;
-	if (!s.fn || !s.base || !s.peb) return;
-
-	s.client_info = cod::decrypt_client_info(s.fn, s.ctx, s.base, s.peb);
-	if (!cod::is_heap(s.client_info)) return;
-
-	s.client_base = cod::decrypt_client_base(s.fn, s.ctx, s.base, s.peb, s.client_info);
-	if (!cod::is_heap(s.client_base)) return;
-
-	s.bone_base = cod::decrypt_bone_base(s.fn, s.ctx, s.base, s.peb);
-
-	const std::uint64_t rd = cod::get_refdef_ptr(s.fn, s.ctx, s.base);
-	if (!cod::is_heap(rd)) return;
-	s.refdef = cod::rd<cod::RefDef>(s.fn, s.ctx, rd);
-	if (s.refdef.width <= 0 || s.refdef.height <= 0) return;
-
-	const auto camPtr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::camera::base);
-	s.camera = cod::read_camera_pos(s.fn, s.ctx, camPtr);
-	const cod::Vec2 angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
-	s.camera_yaw = angles.y;
-
-	s.local_index = cod::read_local_index(s.fn, s.ctx, s.client_info);
-
-	// lokales team einmal lesen (team ist 1 Byte!)
-	if (s.local_index >= 0 && s.local_index < cod::kMaxSlots) {
-		const std::uint64_t lp = s.client_base
-			+ static_cast<std::uint64_t>(s.local_index) * cod::player::size;
-		s.local_team = cod::rd<std::uint8_t>(s.fn, s.ctx, lp + cod::player::team);
-	} else {
-		s.local_team = 0;
-	}
-
-	s.valid = true;
 }
 
 // --- haupt-render: alle spieler ---
