@@ -186,31 +186,29 @@ inline std::uint64_t get_refdef_ptr(ReadFn fn, void* ctx, std::uint64_t base) {
 // DECRYPT — via Emulator (fuehrt Game-Stubs direkt via DMA aus)
 // ============================================================
 
+// Die Stubs lesen den encrypted Pointer SELBST via RIP-relative Instruktionen.
+// Wir setzen nur base in RCX und lassen den Stub laufen.
+// client_base Stub erwartet client_info als Parameter.
+
 inline std::uint64_t decrypt_client_info(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
-    if (!decrypt_rva::stub_client_info || !decrypt_rva::client_info_enc) return 0;
-    std::uint64_t enc = rd<std::uint64_t>(fn, ctx, base + decrypt_rva::client_info_enc);
-    if (!enc) return 0;
+    if (!decrypt_rva::stub_client_info) return 0;
     emu::DecryptEmulator e(fn, ctx, base, peb);
-    return e.run_decrypt(decrypt_rva::stub_client_info, enc);
+    return e.run_decrypt(decrypt_rva::stub_client_info);
 }
 
 inline std::uint64_t decrypt_client_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb, std::uint64_t client_info)
 {
-    if (!decrypt_rva::stub_client_base || !decrypt_rva::client_base_enc || !client_info) return 0;
+    if (!decrypt_rva::stub_client_base || !client_info) return 0;
     emu::DecryptEmulator e(fn, ctx, base, peb);
-    std::uint64_t enc = rd<std::uint64_t>(fn, ctx, client_info + decrypt_rva::client_base_enc);
-    if (!enc) return 0;
-    return e.run_decrypt(decrypt_rva::stub_client_base, enc);
+    return e.run_decrypt(decrypt_rva::stub_client_base, client_info);
 }
 
 inline std::uint64_t decrypt_bone_base(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
 {
-    if (!decrypt_rva::stub_bone_base || !decrypt_rva::bone_enc) return 0;
+    if (!decrypt_rva::stub_bone_base) return 0;
     emu::DecryptEmulator e(fn, ctx, base, peb);
-    std::uint64_t enc = rd<std::uint64_t>(fn, ctx, base + decrypt_rva::bone_enc);
-    if (!enc) return 0;
-    return e.run_decrypt(decrypt_rva::stub_bone_base, enc);
+    return e.run_decrypt(decrypt_rva::stub_bone_base);
 }
 
 inline int probe_client_info_mode(ReadFn fn, void* ctx, std::uint64_t base, std::uint64_t peb)
