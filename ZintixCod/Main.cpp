@@ -1,6 +1,5 @@
 // Zintix COD: DMA ESP + Aimbot mit DirectX11 Overlay und ImGui Menu.
 // Overlay ist transparent, klickbar nur wenn Menu offen (INSERT).
-// Config-Sync per WebSocket vom Webmenu.
 #include <Windows.h>
 #include <dwmapi.h>
 #include <d3d11.h>
@@ -42,7 +41,7 @@ struct Ctx { VMM_HANDLE h = nullptr; DWORD pid = 0; };
 bool ReadMem(void* c, std::uint64_t addr, void* dst, std::size_t size)
 {
     auto* x = static_cast<Ctx*>(c);
-    if (!dst || !size || addr < 0x10000 || addr > 0x7FFFFFFFFFFFull) return false;
+    if (!x || !x->h || !dst || !size || addr < 0x10000 || addr > 0x7FFFFFFFFFFFull) return false;
     DWORD n = 0;
     return VMMDLL_MemReadEx(x->h, x->pid, addr, static_cast<PBYTE>(dst), static_cast<DWORD>(size),
         &n, VMMDLL_FLAG_NOCACHE) && n == size;
@@ -69,17 +68,30 @@ ID3D11RenderTargetView* g_rtv = nullptr;
 // --- DMA verbinden ---
 bool dma_connect(const char* proc)
 {
+    printf("[DMA] Versuche Verbindung zu %s...\n", proc);
     zx::i_dma_state = 1; // verbindet
+
+    // Falls VMM schon offen, schliessen
+    if (g_ctx.h) { VMMDLL_Close(g_ctx.h); g_ctx.h = nullptr; }
+    g_ctx.pid = 0; g_base = 0; g_peb = 0;
+
     LPSTR args[] = { (LPSTR)"", (LPSTR)"-device", (LPSTR)"fpga://algo=0" };
     g_ctx.h = VMMDLL_Initialize(3, args);
-    if (!g_ctx.h) { zx::i_dma_state = 0; return false; }
-
-    if (!VMMDLL_PidGetFromName(g_ctx.h, const_cast<LPSTR>(proc), &g_ctx.pid) || !g_ctx.pid) {
+    if (!g_ctx.h) {
+        printf("[DMA] VMM konnte nicht gestartet werden (Karte/Treiber?)\n");
         zx::i_dma_state = 0; return false;
     }
+    printf("[DMA] VMM verbunden\n");
+
+    if (!VMMDLL_PidGetFromName(g_ctx.h, const_cast<LPSTR>(proc), &g_ctx.pid) || !g_ctx.pid) {
+        printf("[DMA] Prozess %s nicht gefunden\n", proc);
+        zx::i_dma_state = 0; return false;
+    }
+    printf("[DMA] PID=%lu\n", g_ctx.pid);
 
     PVMMDLL_MAP_MODULEENTRY mod = nullptr;
     if (!VMMDLL_Map_GetModuleFromNameU(g_ctx.h, g_ctx.pid, const_cast<LPSTR>(proc), &mod, 0) || !mod) {
+        printf("[DMA] Hauptmodul nicht gefunden\n");
         zx::i_dma_state = 0; return false;
     }
     g_base = mod->vaBase;
@@ -90,12 +102,24 @@ bool dma_connect(const char* proc)
     info.magic = VMMDLL_PROCESS_INFORMATION_MAGIC;
     info.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
     if (!VMMDLL_ProcessGetInformation(g_ctx.h, g_ctx.pid, &info, &cb)) {
+        printf("[DMA] Prozess-Info fehlgeschlagen\n");
         zx::i_dma_state = 0; return false;
     }
     g_peb = info.win.vaPEB;
-    zx::i_dma_state = 2; // verbunden
-    printf("[DMA] Verbunden: pid=%lu base=0x%llX peb=0x%llX\n",
-        g_ctx.pid, (unsigned long long)g_base, (unsigned long long)g_peb);
+
+    // Build-Check
+    const auto lfanew = cod::rd<std::uint32_t>(ReadMem, &g_ctx, g_base + 0x3C);
+    const auto stamp  = cod::rd<std::uint32_t>(ReadMem, &g_ctx, g_base + lfanew + 8);
+    printf("[DMA] Verbunden: pid=%lu base=0x%llX peb=0x%llX build=0x%08X (erwartet=0x%08llX)\n",
+        g_ctx.pid, (unsigned long long)g_base, (unsigned long long)g_peb,
+        stamp, (unsigned long long)cod::globals::timestamp);
+
+    // Test-Read: client_info decrypten
+    const auto ci_test = cod::decrypt_client_info(ReadMem, &g_ctx, g_base, g_peb);
+    printf("[DMA] Test decrypt_client_info = 0x%llX %s\n",
+        (unsigned long long)ci_test, cod::is_heap(ci_test) ? "OK" : "FEHLGESCHLAGEN");
+
+    zx::i_dma_state = 2;
     return true;
 }
 
@@ -104,10 +128,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 0;
     if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
-    // Klick-Handling: wenn Menu offen, ganzes Fenster ist klickbar
+    // Klick: wenn Menu offen = klickbar, sonst click-through
     if (msg == WM_NCHITTEST) {
-        if (g_menu_open) return HTCLIENT;
-        return HTTRANSPARENT; // click-through wenn menu zu
+        return g_menu_open ? HTCLIENT : HTTRANSPARENT;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -122,8 +145,9 @@ bool create_overlay(int x, int y, int w, int h)
     wc.lpszClassName = L"ZintixOverlay";
     RegisterClassExW(&wc);
 
+    // Starte OHNE WS_EX_TRANSPARENT (Menu ist anfangs offen)
     g_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
         L"ZintixOverlay", L"", WS_POPUP,
         x, y, w, h, nullptr, nullptr, wc.hInstance, nullptr);
     if (!g_hwnd) return false;
@@ -132,26 +156,25 @@ bool create_overlay(int x, int y, int w, int h)
     MARGINS margins = { -1 };
     DwmExtendFrameIntoClientArea(g_hwnd, &margins);
 
-    // streamproof: SetWindowDisplayAffinity wenn verfuegbar
+    // streamproof
     if (zx::b_overlay_streamproof) {
         typedef BOOL(WINAPI* SWDA)(HWND, DWORD);
         auto fn = (SWDA)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowDisplayAffinity");
-        if (fn) fn(g_hwnd, 0x11); // WDA_EXCLUDEFROMCAPTURE
+        if (fn) fn(g_hwnd, 0x11);
     }
 
     // DirectX 11
     DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 1;
+    sd.BufferCount = 2;
     sd.BufferDesc.Width = w;
     sd.BufferDesc.Height = h;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferDesc.RefreshRate.Numerator = 0;
-    sd.BufferDesc.RefreshRate.Denominator = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.OutputWindow = g_hwnd;
     sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 
     D3D_FEATURE_LEVEL fl;
     if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
@@ -165,6 +188,7 @@ bool create_overlay(int x, int y, int w, int h)
 
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
+    SetForegroundWindow(g_hwnd);
     return true;
 }
 
@@ -178,18 +202,18 @@ void update_esp()
     g_state.tracker = &g_tracker;
     esp::update_state(g_state);
 
-    // Debug: einmal pro Sekunde Status printen
+    // Debug: einmal pro Sekunde
     static DWORD last_print = 0;
     DWORD now = GetTickCount();
-    if (now - last_print > 1000) {
+    if (now - last_print > 2000) {
         last_print = now;
-        printf("[ESP] valid=%d ci=0x%llX cb=0x%llX bone=0x%llX cam=(%.0f,%.0f,%.0f) local=%d\n",
+        printf("[ESP] valid=%d ci=0x%llX cb=0x%llX bone=0x%llX cam=(%.0f,%.0f,%.0f) local=%d team=%d\n",
             g_state.valid,
             (unsigned long long)g_state.client_info,
             (unsigned long long)g_state.client_base,
             (unsigned long long)g_state.bone_base,
             g_state.camera.x, g_state.camera.y, g_state.camera.z,
-            g_state.local_index);
+            g_state.local_index, g_state.local_team);
     }
 }
 
@@ -202,7 +226,6 @@ void run_aimbot()
     const auto target = aim::find_target(g_state);
     if (target.slot < 0) return;
 
-    // delta zum fadenkreuz
     const float cx = static_cast<float>(g_state.refdef.width) * 0.5f;
     const float cy = static_cast<float>(g_state.refdef.height) * 0.5f;
     float dx = target.screen_x - cx;
@@ -221,14 +244,13 @@ void run_aimbot()
     dx *= speed;
     dy *= speed;
 
-    // an device senden
     aim::send_move(dx, dy);
 }
 
 // --- Monitor-Enumeration ---
 struct MonitorInfo { HMONITOR hmon; RECT rc; int idx; };
-inline MonitorInfo g_monitors[8];
-inline int g_monitor_count = 0;
+MonitorInfo g_monitors[8];
+int g_monitor_count = 0;
 BOOL CALLBACK MonitorEnumProc(HMONITOR hmon, HDC, LPRECT rc, LPARAM) {
     if (g_monitor_count < 8) {
         g_monitors[g_monitor_count] = { hmon, *rc, g_monitor_count };
@@ -244,54 +266,70 @@ int main(int, char**)
     AllocConsole();
     FILE* dummy = nullptr;
     freopen_s(&dummy, "CONOUT$", "w", stdout);
-    printf("[ZINTIX] Starting...\n");
+    printf("=== ZINTIX COD ===\n");
 
-    // Monitore enumerieren
+    // WICHTIG: Status auf 0 setzen (Defaults in zintix_menu.h sind falsch!)
+    zx::i_dma_state = 0;     // NICHT verbunden
+    zx::i_aimdev_state = 0;  // NICHT verbunden
+
+    // Monitore
     EnumDisplayMonitors(nullptr, nullptr, MonitorEnumProc, 0);
-    printf("[ZINTIX] %d Monitore gefunden\n", g_monitor_count);
+    printf("[MONITOR] %d Monitore:\n", g_monitor_count);
     for (int i = 0; i < g_monitor_count; i++)
-        printf("  Monitor %d: %dx%d at (%d,%d)\n", i,
+        printf("  [%d] %dx%d at (%d,%d)\n", i,
             g_monitors[i].rc.right - g_monitors[i].rc.left,
             g_monitors[i].rc.bottom - g_monitors[i].rc.top,
             g_monitors[i].rc.left, g_monitors[i].rc.top);
 
-    // Monitor waehlen (0 = primaer, oder aus Menu-Einstellung)
+    // Monitor waehlen
     int mon_idx = 0;
     if (g_monitor_count > 1 && zx::i_overlay_monitor < g_monitor_count)
         mon_idx = zx::i_overlay_monitor;
+    if (g_monitor_count == 0) {
+        // Fallback: Primaer-Monitor
+        g_monitors[0].rc = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+        g_monitor_count = 1;
+    }
     const RECT& mr = g_monitors[mon_idx].rc;
     const int screen_x = mr.left;
     const int screen_y = mr.top;
     const int screen_w = mr.right - mr.left;
     const int screen_h = mr.bottom - mr.top;
-    printf("[ZINTIX] Overlay auf Monitor %d: %dx%d at (%d,%d)\n", mon_idx, screen_w, screen_h, screen_x, screen_y);
+    printf("[MONITOR] Overlay: Monitor %d, %dx%d at (%d,%d)\n", mon_idx, screen_w, screen_h, screen_x, screen_y);
 
-    // DMA verbinden (im Hintergrund weiterversuchen wenn Spiel nicht laeuft)
+    // DMA SYNCHRON verbinden (erster Versuch, blockiert kurz)
+    printf("[DMA] Erster Verbindungsversuch...\n");
+    dma_connect("cod.exe");
+
+    // DMA Reconnect-Thread (fuer spaeter, wenn Spiel neustartet)
     std::thread dma_thread([] {
         while (g_running) {
+            Sleep(zx::i_dma_retry * 1000);
             if (zx::i_dma_state != 2) {
                 dma_connect("cod.exe");
             }
-            Sleep(zx::i_dma_retry * 1000);
         }
     });
     dma_thread.detach();
 
-    // Overlay auf gewaehltem Monitor
+    // Overlay
     if (!create_overlay(screen_x, screen_y, screen_w, screen_h)) {
+        printf("[ERROR] Overlay konnte nicht erstellt werden\n");
         MessageBoxW(nullptr, L"Overlay konnte nicht erstellt werden", L"Zintix", MB_ICONERROR);
         return 1;
     }
+    printf("[OVERLAY] Erstellt\n");
 
     // ImGui
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr; // kein ini-file
+    io.IniFilename = nullptr;
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_device, g_devctx);
     zx::ApplyStyle();
+    printf("[IMGUI] Initialisiert\n");
 
-    // Aim device verbinden
+    // Aim device (im Hintergrund)
     std::thread aim_thread([] {
         while (g_running) {
             if (zx::i_aimdev != 4 && zx::i_aimdev_state != 2) {
@@ -305,10 +343,12 @@ int main(int, char**)
     });
     aim_thread.detach();
 
-    // Config sync starten
+    // Config sync
     cfgsync::start();
 
-    // Main loop
+    printf("[MAIN] Loop gestartet. INSERT = Menu toggle\n");
+
+    // === MAIN LOOP ===
     MSG msg{};
     while (g_running) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -318,39 +358,35 @@ int main(int, char**)
         }
         if (!g_running) break;
 
-        // Menu toggle: INSERT
+        // Menu toggle
         if (GetAsyncKeyState(zx::key_menu) & 1) {
             g_menu_open = !g_menu_open;
             LONG style = GetWindowLongW(g_hwnd, GWL_EXSTYLE);
             if (g_menu_open) {
-                // Menu offen: klickbar machen
                 style &= ~WS_EX_TRANSPARENT;
                 SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
                 SetForegroundWindow(g_hwnd);
                 SetFocus(g_hwnd);
-                SetCapture(g_hwnd);
-                ReleaseCapture();
             } else {
-                // Menu zu: click-through
                 style |= WS_EX_TRANSPARENT;
                 SetWindowLongW(g_hwnd, GWL_EXSTYLE, style);
             }
+            printf("[MENU] %s\n", g_menu_open ? "OFFEN" : "ZU");
         }
-        // ImGui braucht Maus-Input nur wenn Menu offen
         ImGui::GetIO().MouseDrawCursor = g_menu_open;
 
-        // ESP state updaten
-        if (zx::i_dma_state == 2) {
+        // ESP updaten
+        if (zx::i_dma_state == 2 && g_base && g_peb) {
             update_esp();
             run_aimbot();
         }
 
-        // Render
+        // --- RENDER ---
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        // ESP overlay (immer zeichnen fuer status + esp)
+        // ESP Overlay (immer zeichnen fuer Status)
         {
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(ImVec2(static_cast<float>(screen_w), static_cast<float>(screen_h)));
@@ -359,43 +395,44 @@ int main(int, char**)
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
             ImDrawList* dl = ImGui::GetWindowDrawList();
 
-            // ESP zeichnen wenn state valid
+            // ESP
             if (g_state.valid) {
                 esp::render_frame(g_state, dl);
             }
 
-            // Status-Anzeige oben links (immer sichtbar)
+            // Status oben links
             float sy = 10.0f;
             if (zx::b_watermark) {
                 esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(47, 155, 255, 180), "ZINTIX");
                 sy += 18.0f;
             }
             if (zx::b_show_fps) {
-                char fps_buf[16];
-                snprintf(fps_buf, sizeof(fps_buf), "%.0f FPS", io.Framerate);
-                esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(180, 180, 180, 180), fps_buf);
+                char buf[16]; snprintf(buf, sizeof(buf), "%.0f FPS", io.Framerate);
+                esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(180, 180, 180, 180), buf);
                 sy += 18.0f;
             }
-            // debug status
+            // Debug-Status
             {
                 const char* dma_txt[] = { "DMA: Getrennt", "DMA: Verbindet...", "DMA: Verbunden" };
                 ImU32 dma_col[] = { IM_COL32(255, 80, 80, 200), IM_COL32(255, 200, 50, 200), IM_COL32(50, 255, 100, 200) };
-                int ds = zx::i_dma_state < 0 ? 0 : (zx::i_dma_state > 2 ? 2 : zx::i_dma_state);
+                int ds = zx::i_dma_state; if (ds < 0) ds = 0; if (ds > 2) ds = 2;
                 esp::draw_text_shadow(dl, 10.0f, sy, dma_col[ds], dma_txt[ds]);
                 sy += 18.0f;
 
                 if (zx::i_dma_state == 2) {
                     char buf[128];
-                    snprintf(buf, sizeof(buf), "ESP: %s | ci=0x%llX cb=0x%llX",
-                        g_state.valid ? "OK" : "NICHT BEREIT",
+                    snprintf(buf, sizeof(buf), "ESP: %s | ci=0x%llX cb=0x%llX bone=0x%llX",
+                        g_state.valid ? "OK" : "WARTET",
                         (unsigned long long)g_state.client_info,
-                        (unsigned long long)g_state.client_base);
-                    esp::draw_text_shadow(dl, 10.0f, sy, g_state.valid ? IM_COL32(50, 255, 100, 200) : IM_COL32(255, 200, 50, 200), buf);
+                        (unsigned long long)g_state.client_base,
+                        (unsigned long long)g_state.bone_base);
+                    esp::draw_text_shadow(dl, 10.0f, sy,
+                        g_state.valid ? IM_COL32(50, 255, 100, 200) : IM_COL32(255, 200, 50, 200), buf);
                     sy += 18.0f;
-
                     if (g_state.valid) {
-                        snprintf(buf, sizeof(buf), "Spieler: local=%d cam=(%.0f,%.0f,%.0f)",
-                            g_state.local_index, g_state.camera.x, g_state.camera.y, g_state.camera.z);
+                        snprintf(buf, sizeof(buf), "cam=(%.0f,%.0f,%.0f) local=%d team=%d",
+                            g_state.camera.x, g_state.camera.y, g_state.camera.z,
+                            g_state.local_index, g_state.local_team);
                         esp::draw_text_shadow(dl, 10.0f, sy, IM_COL32(180, 180, 180, 180), buf);
                     }
                 }
@@ -415,13 +452,14 @@ int main(int, char**)
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_swap->Present(zx::b_vsync ? 1 : 0, 0);
 
-        // frame limiter
+        // Frame limiter
         if (!zx::b_vsync && zx::i_fps > 0) {
             Sleep(1000 / zx::i_fps);
         }
     }
 
-    // cleanup
+    // Cleanup
+    printf("[ZINTIX] Beende...\n");
     cfgsync::stop();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
