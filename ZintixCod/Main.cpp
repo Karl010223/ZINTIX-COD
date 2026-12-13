@@ -165,8 +165,8 @@ int main(int, char**)
         DWORD now = GetTickCount();
         g_esp_valid = false;
 
-        // Decrypt (alle 2s)
-        if (now - last_decrypt > 2000 || !g_ci) {
+        // Decrypt (alle 500ms — schneller = frischere Daten)
+        if (now - last_decrypt > 500 || !g_ci) {
             g_ci = cod::decrypt_client_info(dma_read, nullptr, g_base, g_peb);
             if (cod::is_heap(g_ci)) {
                 g_cb = cod::decrypt_client_base(dma_read, nullptr, g_base, g_peb, g_ci);
@@ -204,15 +204,14 @@ int main(int, char**)
                 }
             }
 
-            // Spieler lesen (NUR 20 pro Frame fuer Speed!)
-            static int cursor = 0;
-            const int BATCH = 20;
-            for (int i = 0; i < BATCH && cursor < 155; ++i, ++cursor) {
-                auto& pl = g_players[cursor];
+            // Spieler lesen — ALLE pro Frame (kein Batching mehr)
+            g_player_count = 0;
+            for (int i = 0; i < 155; ++i) {
+                auto& pl = g_players[i];
                 pl.valid = false;
-                if (cursor == g_local_idx) continue;
+                if (i == g_local_idx) continue;
 
-                auto pa = g_cb + (std::uint64_t)cursor * cod::player::size;
+                auto pa = g_cb + (std::uint64_t)i * cod::player::size;
                 if (!cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::valid)) continue;
 
                 int team = cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::team);
@@ -231,11 +230,7 @@ int main(int, char**)
                 pl.pos = pos;
                 pl.dist = dist;
                 pl.health = 100;
-            }
-            if (cursor >= 155) {
-                cursor = 0;
-                g_player_count = 0;
-                for (auto& p : g_players) if (p.valid) ++g_player_count;
+                ++g_player_count;
             }
 
             if (cod::plausible_pos(g_local_pos) && g_refdef.width > 0) g_esp_valid = true;
@@ -253,20 +248,11 @@ int main(int, char**)
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        // CROSSHAIR: gruenes Kreuz in der Mitte — muss auf dem Spiel-Fadenkreuz liegen!
-        // Wenn es NICHT auf dem Fadenkreuz liegt, ist das Overlay verschoben.
-        float cx = g_screen_w / 2.0f, cy = g_screen_h / 2.0f;
-        dl->AddLine(ImVec2(cx - 10, cy), ImVec2(cx + 10, cy), IM_COL32(0, 255, 0, 200), 1.0f);
-        dl->AddLine(ImVec2(cx, cy - 10), ImVec2(cx, cy + 10), IM_COL32(0, 255, 0, 200), 1.0f);
-
-        // Status
-        char st[512];
-        snprintf(st, sizeof(st), "ZINTIX | p=%d | origin=(%.0f,%.0f,%.0f) | fov=(%.2f,%.2f)",
-            g_player_count,
-            g_local_pos.x, g_local_pos.y, g_local_pos.z,
-            g_refdef.fov.x, g_refdef.fov.y);
-        dl->AddText(ImVec2(11, 11), IM_COL32(0, 0, 0, 200), st);
-        dl->AddText(ImVec2(10, 10), IM_COL32(47, 155, 255, 255), st);
+        // Status (kompakt)
+        char st[128];
+        snprintf(st, sizeof(st), "ZINTIX | %d players", g_player_count);
+        dl->AddText(ImVec2(11, 11), IM_COL32(0, 0, 0, 180), st);
+        dl->AddText(ImVec2(10, 10), IM_COL32(47, 155, 255, 220), st);
 
         // ESP zeichnen
         if (g_esp_valid) {
@@ -289,16 +275,6 @@ int main(int, char**)
                 ImU32 col = IM_COL32(255, 50, 50, 255); // rot = feind
                 if (pl.team == g_local_team && pl.team != 0)
                     col = IM_COL32(50, 255, 100, 255); // gruen = team
-
-                // Log erster Spieler zur Diagnose (nur alle 2s)
-                static DWORD last_log = 0;
-                if (drawn == 0 && now - last_log > 2000) {
-                    last_log = now;
-                    printf("[W2S] cam=(%.0f,%.0f,%.0f) pl=(%.0f,%.0f,%.0f) scr=(%.0f,%.0f) d=%.0fm ref=%dx%d fov=(%.2f,%.2f)\n",
-                        origin.x, origin.y, origin.z, pl.pos.x, pl.pos.y, pl.pos.z,
-                        sf.x, sf.y, pl.dist, g_refdef.width, g_refdef.height,
-                        g_refdef.fov.x, g_refdef.fov.y);
-                }
 
                 // Punkt IMMER
                 dl->AddCircleFilled(ImVec2(sf.x, sf.y), 4.0f, col);
@@ -328,7 +304,7 @@ int main(int, char**)
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_ctx->ClearRenderTargetView(g_rtv, clr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swap->Present(1, 0);
+        g_swap->Present(0, 0); // kein VSync — maximale FPS
 
         // Topmost halten
         static DWORD lt = 0;
