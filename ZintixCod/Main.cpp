@@ -326,7 +326,7 @@ int main(int, char**)
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_ctx->ClearRenderTargetView(g_rtv, clr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swap->Present(1, 0); // VSync an = smooth
+        g_swap->Present(0, 0); // VSync aus = max FPS
 
         // Topmost halten
         static DWORD lt = 0;
