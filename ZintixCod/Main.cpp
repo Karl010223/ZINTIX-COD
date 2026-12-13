@@ -180,19 +180,25 @@ int main(int, char**)
                 if (rd.width > 0 && rd.height > 0) g_refdef = rd;
             }
 
-            // Camera angles (fuer yaw)
+            // Camera position (direkt aus camera_base, mit Sprung-Filter)
             auto camPtr = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
+            if (cod::is_heap(camPtr)) {
+                auto cam = cod::read_camera_pos(dma_read, nullptr, camPtr);
+                if (cod::plausible_pos(cam)) {
+                    // Sprung-Filter: wenn > 500 Zoll (12m) pro Frame, verwerfen
+                    float dx = cam.x - g_local_pos.x, dy = cam.y - g_local_pos.y, dz = cam.z - g_local_pos.z;
+                    float jump = dx*dx + dy*dy + dz*dz;
+                    if (!cod::plausible_pos(g_local_pos) || jump < 500.0f*500.0f) {
+                        g_local_pos = cam; // Camera als Origin benutzen
+                    }
+                }
+            }
 
-            // Local player position (stabil, fuer W2S origin)
+            // Local index + team
             g_local_idx = cod::read_local_index(dma_read, nullptr, g_ci);
             if (g_local_idx >= 0 && g_local_idx < 155) {
                 auto lp = g_cb + (std::uint64_t)g_local_idx * cod::player::size;
                 g_local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
-                auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
-                if (cod::is_heap(pp)) {
-                    auto p = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
-                    if (cod::plausible_pos(p)) g_local_pos = { p.x, p.y, p.z + 60.0f };
-                }
             }
 
             // Spieler lesen (NUR 20 pro Frame fuer Speed!)
