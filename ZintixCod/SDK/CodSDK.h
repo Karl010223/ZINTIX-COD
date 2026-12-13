@@ -157,11 +157,10 @@ struct Vec2 { float x, y; };
 struct Vec3 { float x, y, z; };
 struct Key3 { std::int32_t ref0, ref1, ref2; };
 struct RefDef {
-    std::int32_t x, y, width, height;
-    Vec2 fov;
-    char pad1[8];
-    char pad2[4];
-    Vec3 axis[3];
+    std::int32_t x, y, width, height; // 0x00: 16 bytes
+    Vec2 fov;                          // 0x10: 8 bytes (tanHalfFov)
+    char pad[24];                      // 0x18: 24 bytes padding
+    Vec3 axis[3];                      // 0x30: forward, right, up (je 12 bytes)
 };
 
 using ReadFn = bool(*)(void* ctx, std::uint64_t addr, void* dst, std::size_t size);

@@ -292,6 +292,12 @@ struct EspState {
 	bool          valid = false;
 };
 
+// Cache fuer stabile Werte (ueberlebt einzelne fehlgeschlagene Reads)
+inline cod::Vec3 g_last_camera{};
+inline int g_last_local_index = -1;
+inline int g_last_local_team = 0;
+inline int g_fail_count = 0;
+
 // einmal pro frame: dekryptiert alle basis-pointer
 inline void update_state(EspState& s)
 {
@@ -299,7 +305,18 @@ inline void update_state(EspState& s)
 	if (!s.fn || !s.base || !s.peb) return;
 
 	s.client_info = cod::decrypt_client_info(s.fn, s.ctx, s.base, s.peb);
-	if (!cod::is_heap(s.client_info)) return;
+	if (!cod::is_heap(s.client_info)) {
+		// decrypt schlaegt manchmal fehl (timing), behalte letzten state fuer 5 frames
+		if (++g_fail_count < 5 && cod::plausible_pos(g_last_camera)) {
+			s.camera = g_last_camera;
+			s.local_index = g_last_local_index;
+			s.local_team = g_last_local_team;
+			// ci/cb/bone nicht updaten, alte werte behalten
+			s.valid = s.client_base != 0;
+		}
+		return;
+	}
+	g_fail_count = 0;
 
 	s.client_base = cod::decrypt_client_base(s.fn, s.ctx, s.base, s.peb, s.client_info);
 	if (!cod::is_heap(s.client_base)) return;
@@ -311,22 +328,35 @@ inline void update_state(EspState& s)
 	s.refdef = cod::rd<cod::RefDef>(s.fn, s.ctx, rd);
 	if (s.refdef.width <= 0 || s.refdef.height <= 0) return;
 
+	// Camera: direkt lesen, Fallback auf letzten guten Wert
 	const auto camPtr = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::camera::base);
-	if (!cod::is_heap(camPtr)) return;
-	s.camera = cod::read_camera_pos(s.fn, s.ctx, camPtr);
-	if (!cod::plausible_pos(s.camera)) return; // nicht im Match oder Camera kaputt
-	const cod::Vec2 angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
-	s.camera_yaw = angles.y;
+	if (cod::is_heap(camPtr)) {
+		const auto cam = cod::read_camera_pos(s.fn, s.ctx, camPtr);
+		if (cod::plausible_pos(cam)) {
+			s.camera = cam;
+			g_last_camera = cam;
+		} else {
+			s.camera = g_last_camera; // fallback
+		}
+		const cod::Vec2 angles = cod::read_camera_angles(s.fn, s.ctx, camPtr);
+		s.camera_yaw = angles.y;
+	} else {
+		s.camera = g_last_camera;
+	}
+	if (!cod::plausible_pos(s.camera)) return; // immer noch kein guter wert = nicht im match
 
 	s.local_index = cod::read_local_index(s.fn, s.ctx, s.client_info);
+	if (s.local_index >= 0) g_last_local_index = s.local_index;
+	else s.local_index = g_last_local_index;
 
 	// lokales team einmal lesen (team ist 1 Byte!)
 	if (s.local_index >= 0 && s.local_index < cod::kMaxSlots) {
 		const std::uint64_t lp = s.client_base
 			+ static_cast<std::uint64_t>(s.local_index) * cod::player::size;
 		s.local_team = cod::rd<std::uint8_t>(s.fn, s.ctx, lp + cod::player::team);
+		if (s.local_team > 0) g_last_local_team = s.local_team;
 	} else {
-		s.local_team = 0;
+		s.local_team = g_last_local_team;
 	}
 
 	s.valid = true;
