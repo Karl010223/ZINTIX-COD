@@ -66,11 +66,11 @@ struct local {
 };
 
 struct player {
-    inline static constexpr uintptr_t size         = 0x2EE0;  // Dumper (7109 refs)
-    inline static constexpr uintptr_t valid        = 0x2784;  // Delta: 7/73 ==1
-    inline static constexpr uintptr_t pos          = 0x0BA8;  // Delta: 5/73 bewegt sich
-    inline static constexpr uintptr_t pos_data     =   0xF8;
-    inline static constexpr uintptr_t team         = 0x19D4;  // Delta: 11/73 stabil 1-200
+    inline static constexpr uintptr_t size         = 0x3080;  // Dev: Schrittweite im Array
+    inline static constexpr uintptr_t valid        = 0x10B5;  // Dev: 1 Byte
+    inline static constexpr uintptr_t pos          =  0x8B0;  // Dev: 8-Byte ZEIGER auf vec3
+    inline static constexpr uintptr_t pos_data     =   0xF8;  // Dev: vec3 liegt bei *pos + 0xF8
+    inline static constexpr uintptr_t team         =  0x88C;  // Dev: 1 Byte
     inline static constexpr uintptr_t stance       = 0x7C1;
     inline static constexpr uintptr_t weapon_index = 0x1D34;
     inline static constexpr uintptr_t weapon_obj   =  0x200;

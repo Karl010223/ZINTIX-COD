@@ -54,9 +54,9 @@ void DumpPlayers(Ctx& ctx, std::uint64_t base, std::uint64_t clientInfo, std::ui
 	std::uint64_t maxAge = 0;
 	for (int s = 0; s < kSlots; ++s) {
 		const std::uint64_t p = clientBase + static_cast<std::uint64_t>(s) * cod::player::size;
-		if (!cod::rd<std::uint32_t>(ReadMem, &ctx, p + cod::player::valid)) { trk.Forget(s); continue; }
+		if (!cod::rd<std::uint8_t>(ReadMem, &ctx, p + cod::player::valid)) { trk.Forget(s); continue; }
 		++nValid;
-		const auto team = cod::rd<std::int32_t>(ReadMem, &ctx, p + cod::player::team);
+		const auto team = cod::rd<std::uint8_t>(ReadMem, &ctx, p + cod::player::team);
 		const auto posPtr = cod::rd<std::uint64_t>(ReadMem, &ctx, p + cod::player::pos);
 		const auto posA = cod::rd<cod::Vec3>(ReadMem, &ctx, p + cod::player::pos);
 		cod::Vec3 posB{};
