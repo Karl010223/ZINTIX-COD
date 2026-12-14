@@ -12,11 +12,19 @@ inline char g_path[MAX_PATH] = {};
 
 inline void init_path() {
     if (g_path[0]) return;
-    GetModuleFileNameA(nullptr, g_path, MAX_PATH);
-    // .exe -> _config.ini
-    char* dot = strrchr(g_path, '.');
-    if (dot) *dot = '\0';
-    strcat_s(g_path, "_config.ini");
+    // Config in %APPDATA%\ZINTIX\ damit sie bei ZIP-Updates erhalten bleibt
+    char appdata[MAX_PATH] = {};
+    if (GetEnvironmentVariableA("APPDATA", appdata, MAX_PATH) > 0) {
+        snprintf(g_path, MAX_PATH, "%s\\ZINTIX", appdata);
+        CreateDirectoryA(g_path, nullptr); // erstellen falls nicht da
+        snprintf(g_path, MAX_PATH, "%s\\ZINTIX\\ZintixCod_config.ini", appdata);
+    } else {
+        // Fallback: neben der EXE
+        GetModuleFileNameA(nullptr, g_path, MAX_PATH);
+        char* dot = strrchr(g_path, '.');
+        if (dot) *dot = '\0';
+        strcat_s(g_path, "_config.ini");
+    }
 }
 
 // --- Writer ---

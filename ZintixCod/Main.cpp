@@ -372,8 +372,12 @@ static void dma_thread_fn()
                 auto& vs = valid_slots[v];
                 int i = vs.idx;
                 safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&details[i].pos);
-                if (cod::is_heap(na_base) && slots[i].name_idx >= 0 && slots[i].name_idx < 1000) {
-                    auto ne = na_base + (uint64_t)slots[i].name_idx * cod::name_array::size;
+                // Name + Health aus name_array lesen
+                // Erst name_idx versuchen, bei Müll Slot-Index als Fallback (viele Builds: slot == name_idx)
+                if (cod::is_heap(na_base)) {
+                    int idx = slots[i].name_idx;
+                    if (idx < 0 || idx >= 1000) idx = i; // Fallback: Slot-Index direkt
+                    auto ne = na_base + (uint64_t)idx * cod::name_array::size;
                     safe_scatter_prep(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health);
                     safe_scatter_prep(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name);
                     details[i].health_read = true;
