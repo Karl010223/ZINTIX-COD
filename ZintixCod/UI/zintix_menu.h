@@ -99,7 +99,7 @@ namespace zx {
     inline bool  b_esp_plates = true;
     inline float b_esp_plates_col[4] = { 0.376f, 0.647f, 0.98f, 1.0f };
     inline int   i_box_style = 1;
-    inline const char* const i_box_style_items[] = { "2D", "Corner", "3D" };
+    inline const char* const i_box_style_items[] = { "2D", "Corner", "Filled", "3D" };
     inline float col_visible[4] = { 0.184f, 0.608f, 1.0f, 1.0f };
     inline float col_hidden[4] = { 0.937f, 0.267f, 0.267f, 1.0f };
     inline float col_team[4] = { 0.29f, 0.871f, 0.502f, 1.0f };

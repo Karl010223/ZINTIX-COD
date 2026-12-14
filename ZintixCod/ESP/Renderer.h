@@ -131,18 +131,26 @@ inline void draw_box_2d(ImDrawList* dl, const Box2D& b, ImU32 col, float thick)
 inline void draw_box_corner(ImDrawList* dl, const Box2D& b, ImU32 col, float thick)
 {
 	const Corner c = calc_corners(b);
-	auto line = [&](float x1, float y1, float x2, float y2) {
-		dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), IM_COL32(0, 0, 0, 100), thick + 1.0f);
-		dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), col, thick);
-	};
-	line(c.tl.x, c.tl.y, c.tl.x + c.len, c.tl.y);
-	line(c.tl.x, c.tl.y, c.tl.x, c.tl.y + c.len);
-	line(c.tr.x, c.tr.y, c.tr.x - c.len, c.tr.y);
-	line(c.tr.x, c.tr.y, c.tr.x, c.tr.y + c.len);
-	line(c.bl.x, c.bl.y, c.bl.x + c.len, c.bl.y);
-	line(c.bl.x, c.bl.y, c.bl.x, c.bl.y - c.len);
-	line(c.br.x, c.br.y, c.br.x - c.len, c.br.y);
-	line(c.br.x, c.br.y, c.br.x, c.br.y - c.len);
+	const ImU32 bg = IM_COL32(0, 0, 0, 160);
+	// draw all shadow lines first (single pass = no overlap artifacts)
+	const float ot = thick + 1.5f;
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x + c.len, c.tl.y), bg, ot);
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x, c.tl.y + c.len), bg, ot);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x - c.len, c.tr.y), bg, ot);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x, c.tr.y + c.len), bg, ot);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x + c.len, c.bl.y), bg, ot);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x, c.bl.y - c.len), bg, ot);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x - c.len, c.br.y), bg, ot);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x, c.br.y - c.len), bg, ot);
+	// then all color lines (clean, no double-draw)
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x + c.len, c.tl.y), col, thick);
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x, c.tl.y + c.len), col, thick);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x - c.len, c.tr.y), col, thick);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x, c.tr.y + c.len), col, thick);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x + c.len, c.bl.y), col, thick);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x, c.bl.y - c.len), col, thick);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x - c.len, c.br.y), col, thick);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x, c.br.y - c.len), col, thick);
 }
 
 // body-fitted 3D-box: benutzt bone-positionen (kopf, becken) fuer die vertikale,
@@ -191,18 +199,23 @@ inline void draw_healthbar(ImDrawList* dl, const Box2D& b, int hp, int max_hp)
 	if (max_hp <= 0) max_hp = 100;
 	const float frac = static_cast<float>(hp < 0 ? 0 : (hp > max_hp ? max_hp : hp))
 		/ static_cast<float>(max_hp);
-	const float bar_w = 3.0f;
-	const float x = b.x - bar_w - 3.0f;
+	const float bar_w = 2.5f;
+	const float x = b.x - bar_w - 4.0f;
 	const float h = b.h * frac;
-	// hintergrund
-	dl->AddRectFilled(ImVec2(x - 1, b.y - 1), ImVec2(x + bar_w + 1, b.y + b.h + 1), IM_COL32(0, 0, 0, 160));
-	// farbe: gruen -> gelb -> rot
-	ImU32 hp_col;
-	if (frac > 0.5f)
-		hp_col = IM_COL32(static_cast<int>((1.0f - frac) * 2.0f * 255), 255, 0, 255);
-	else
-		hp_col = IM_COL32(255, static_cast<int>(frac * 2.0f * 255), 0, 255);
-	dl->AddRectFilled(ImVec2(x, b.y + b.h - h), ImVec2(x + bar_w, b.y + b.h), hp_col);
+	// background with rounded rect (1px outline)
+	dl->AddRectFilled(ImVec2(x - 1, b.y - 1), ImVec2(x + bar_w + 1, b.y + b.h + 1), IM_COL32(0, 0, 0, 200), 1.5f);
+	// gradient: green at top -> yellow at mid -> red at bottom
+	ImU32 col_top, col_bot;
+	if (frac > 0.5f) {
+		col_top = IM_COL32(50, 255, 50, 255);
+		col_bot = IM_COL32(static_cast<int>(255 - (frac - 0.5f) * 2.f * 205), 255, 50, 255);
+	} else {
+		col_top = IM_COL32(255, static_cast<int>(frac * 2.f * 255), 30, 255);
+		col_bot = IM_COL32(255, static_cast<int>(frac * 2.f * 180), 30, 255);
+	}
+	const float bar_top = b.y + b.h - h;
+	dl->AddRectFilledMultiColor(ImVec2(x, bar_top), ImVec2(x + bar_w, b.y + b.h),
+		col_top, col_top, col_bot, col_bot);
 }
 
 // platten-anzeige: kleine blaue rechtecke rechts neben der box
@@ -217,20 +230,54 @@ inline void draw_plates(ImDrawList* dl, const Box2D& b, int plates, ImU32 col)
 	}
 }
 
-// text mit schatten fuer lesbarkeit
-inline void draw_text_shadow(ImDrawList* dl, float x, float y, ImU32 col, const char* text)
+// text mit 4-dir outline fuer pixel-perfect lesbarkeit (blur.gg style)
+inline void draw_text_outline(ImDrawList* dl, float x, float y, ImU32 col, const char* text)
 {
-	dl->AddText(ImVec2(x + 1, y + 1), IM_COL32(0, 0, 0, 180), text);
+	const ImU32 bg = IM_COL32(0, 0, 0, 220);
+	dl->AddText(ImVec2(x - 1, y), bg, text);
+	dl->AddText(ImVec2(x + 1, y), bg, text);
+	dl->AddText(ImVec2(x, y - 1), bg, text);
+	dl->AddText(ImVec2(x, y + 1), bg, text);
 	dl->AddText(ImVec2(x, y), col, text);
 }
 
-// bone-links fuer skeleton
+// zentrierter text (horizontal)
+inline void draw_text_centered(ImDrawList* dl, float cx, float y, ImU32 col, const char* text)
+{
+	const ImVec2 sz = ImGui::CalcTextSize(text);
+	draw_text_outline(dl, cx - sz.x * 0.5f, y, col, text);
+}
+
+// legacy alias
+inline void draw_text_shadow(ImDrawList* dl, float x, float y, ImU32 col, const char* text)
+{
+	draw_text_outline(dl, x, y, col, text);
+}
+
+// bone-links fuer full-body skeleton (blur.gg style)
 inline constexpr int kSkelPairs[][2] = {
-	{ cod::bone::head,   cod::bone::neck },
-	{ cod::bone::neck,   cod::bone::chest },
-	{ cod::bone::chest,  cod::bone::pelvis },
+	// spine
+	{ cod::bone::head,          cod::bone::neck },
+	{ cod::bone::neck,          cod::bone::chest },
+	{ cod::bone::chest,         cod::bone::pelvis },
+	// left arm
+	{ cod::bone::neck,          cod::bone::left_shoulder },
+	{ cod::bone::left_shoulder, cod::bone::left_elbow },
+	{ cod::bone::left_elbow,    cod::bone::left_wrist },
+	// right arm
+	{ cod::bone::neck,          cod::bone::right_shoulder },
+	{ cod::bone::right_shoulder,cod::bone::right_elbow },
+	{ cod::bone::right_elbow,   cod::bone::right_wrist },
+	// left leg
+	{ cod::bone::pelvis,        cod::bone::left_hip },
+	{ cod::bone::left_hip,      cod::bone::left_knee },
+	{ cod::bone::left_knee,     cod::bone::left_ankle },
+	// right leg
+	{ cod::bone::pelvis,        cod::bone::right_hip },
+	{ cod::bone::right_hip,     cod::bone::right_knee },
+	{ cod::bone::right_knee,    cod::bone::right_ankle },
 };
-inline constexpr int kSkelPairCount = 3;
+inline constexpr int kSkelPairCount = 15;
 
 inline void draw_skeleton(ImDrawList* dl, cod::ReadFn fn, void* ctx,
 	const cod::RefDef& ref, std::uint64_t bone_base, int slot,
@@ -242,8 +289,28 @@ inline void draw_skeleton(ImDrawList* dl, cod::ReadFn fn, void* ctx,
 		if (!cod::plausible_pos(a) || !cod::plausible_pos(b)) continue;
 		Vec2i sa{}, sb{};
 		if (w2s(ref, a, sa) && w2s(ref, b, sb)) {
-			dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0, 0, 0, 100), thick + 1.0f);
+			dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0, 0, 0, 120), thick + 1.2f);
 			dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), col, thick);
+		}
+	}
+	// head circle (small ring at head bone)
+	const cod::Vec3 head = get_bone_pos(fn, ctx, bone_base, slot, cod::bone::head, player_pos);
+	if (cod::plausible_pos(head)) {
+		Vec2i sh{};
+		if (w2s(ref, head, sh)) {
+			// radius proportional to distance (smaller when far)
+			const cod::Vec3 neck = get_bone_pos(fn, ctx, bone_base, slot, cod::bone::neck, player_pos);
+			float r = 5.0f;
+			if (cod::plausible_pos(neck)) {
+				Vec2i sn{};
+				if (w2s(ref, neck, sn)) {
+					r = std::sqrt((sh.x - sn.x) * (sh.x - sn.x) + (sh.y - sn.y) * (sh.y - sn.y)) * 0.7f;
+					if (r < 3.0f) r = 3.0f;
+					if (r > 14.0f) r = 14.0f;
+				}
+			}
+			dl->AddCircle(ImVec2(sh.x, sh.y), r, IM_COL32(0, 0, 0, 120), 16, thick + 1.2f);
+			dl->AddCircle(ImVec2(sh.x, sh.y), r, col, 16, thick);
 		}
 	}
 }
@@ -258,7 +325,8 @@ inline void draw_fov_circle(ImDrawList* dl, const cod::RefDef& ref)
 	// fov in pixel: fov-grad / screen-fov * bildschirmbreite/2
 	const float screen_fov_deg = std::atan(ref.fov.x) * 2.0f * (180.0f / 3.14159265f);
 	const float radius = (static_cast<float>(zx::i_aim_fov) / screen_fov_deg) * cx;
-	dl->AddCircle(ImVec2(cx, cy), radius, IM_COL32(255, 255, 255, 60), 64, 1.0f);
+	dl->AddCircle(ImVec2(cx, cy), radius, IM_COL32(0, 0, 0, 40), 64, 2.0f);
+	dl->AddCircle(ImVec2(cx, cy), radius, IM_COL32(255, 255, 255, 50), 64, 1.0f);
 }
 
 // --- radar ---
@@ -724,42 +792,67 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 		++drawn;
 
-		// IMMER: farbiger Punkt an Spielerposition (auch weit weg)
-		dl->AddCircleFilled(ImVec2(screen_feet.x, screen_feet.y), 4.0f, box_col);
-
-		// Distanz immer anzeigen
-		{
-			char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
-			draw_text_shadow(dl, screen_feet.x + 6.0f, screen_feet.y - 6.0f,
-				IM_COL32(200, 200, 200, 220), buf);
-		}
-
 		// Box nur wenn nah genug fuer > 2px
+		const float box_w = box_h * 0.42f;
+		const float box_cx = screen_head.x; // center x of box
+
 		if (box_h >= 2.0f) {
-			const float box_w = box_h * 0.42f;
 			const Box2D box = { screen_head.x - box_w * 0.5f, screen_head.y, box_w, box_h, true };
 			if (zx::b_esp_box) {
 				switch (zx::i_box_style) {
 					case 0: draw_box_2d(dl, box, box_col, zx::f_esp_thick); break;
-					default: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
+					case 1: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
+					case 2: // filled + corner
+						dl->AddRectFilled(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h),
+							col4a(base_col, 0.12f), 1.0f);
+						draw_box_corner(dl, box, box_col, zx::f_esp_thick);
+						break;
+					case 3: // 3D box
+						draw_box_3d(dl, s.refdef, s.fn, s.ctx, s.bone_base,
+							slot, cp.pos, stance_height(0), box_col, zx::f_esp_thick);
+						break;
 				}
 			}
 
 			if (zx::b_esp_health) draw_healthbar(dl, box, cp.health, 150);
+
+			// --- name centered above box ---
+			if (zx::b_esp_name && cp.name[0]) {
+				draw_text_centered(dl, box_cx, screen_head.y - 14.0f,
+					col4(zx::b_esp_name_col), cp.name);
+			}
+
+			// --- distance centered below box ---
+			if (zx::b_esp_dist) {
+				char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
+				draw_text_centered(dl, box_cx, screen_feet.y + 3.0f,
+					IM_COL32(200, 200, 200, 230), buf);
+			}
+		} else {
+			// far away: dot + distance
+			dl->AddCircleFilled(ImVec2(screen_feet.x, screen_feet.y), 3.0f, box_col);
+			if (zx::b_esp_dist) {
+				char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
+				draw_text_outline(dl, screen_feet.x + 5.0f, screen_feet.y - 5.0f,
+					IM_COL32(200, 200, 200, 220), buf);
+			}
+			if (zx::b_esp_name && cp.name[0]) {
+				draw_text_outline(dl, screen_feet.x + 5.0f, screen_feet.y + 7.0f,
+					col4(zx::b_esp_name_col), cp.name);
+			}
 		}
 
-		// Name unter dem Punkt
-		if (zx::b_esp_name && cp.name[0]) {
-			draw_text_shadow(dl, screen_feet.x + 6.0f, screen_feet.y + 6.0f,
-				col4(zx::b_esp_name_col), cp.name);
-		}
-
-		// --- snaplines ---
+		// --- snaplines with gradient fade ---
 		if (zx::b_esp_snap) {
-			dl->AddLine(
-				ImVec2(screen_cx, static_cast<float>(s.refdef.height)),
-				ImVec2(screen_feet.x, screen_feet.y),
-				col4(zx::b_esp_snap_col), 1.0f);
+			const ImU32 snap_top = col4a(zx::b_esp_snap_col, 0.8f);
+			const ImU32 snap_bot = col4a(zx::b_esp_snap_col, 0.08f);
+			const ImVec2 p1(screen_cx, static_cast<float>(s.refdef.height));
+			const ImVec2 p2(static_cast<float>(screen_feet.x), static_cast<float>(screen_feet.y));
+			// gradient via two triangles (bottom opaque, top transparent)
+			dl->AddLine(p1, p2, IM_COL32(0, 0, 0, 40), 2.0f); // shadow
+			dl->PathLineTo(p1);
+			dl->PathLineTo(p2);
+			dl->PathStroke(snap_top, 0, 1.0f);
 		}
 
 		// --- radar ---

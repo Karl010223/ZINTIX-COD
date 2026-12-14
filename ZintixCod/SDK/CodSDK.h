@@ -77,13 +77,26 @@ struct bone {
     inline static uintptr_t offset      =    0xE0;  // Dev: Zeiger in Bildpuffer
     inline static uintptr_t timestamp   =    0xDC;  // Dev: Bildtakt-Zeitstempel (Frische-Gate)
     inline static uintptr_t valid_bits  =    0x48;  // Dev: Bitfeld geschriebener Knochen
-    static constexpr uintptr_t helmet      =      0x8; // Engine-Konstante, aendert sich nie
-    static constexpr uintptr_t head        =      0x7;
-    static constexpr uintptr_t neck        =      0x6;
-    static constexpr uintptr_t chest       =      0x5;
-    static constexpr uintptr_t mid         =      0x4;
-    static constexpr uintptr_t tummy       =      0x3;
-    static constexpr uintptr_t pelvis      =      0x2;
+    static constexpr uintptr_t helmet          =  0x8; // Engine-Konstante, aendert sich nie
+    static constexpr uintptr_t head            =  0x7;
+    static constexpr uintptr_t neck            =  0x6;
+    static constexpr uintptr_t chest           =  0x5;
+    static constexpr uintptr_t mid             =  0x4;
+    static constexpr uintptr_t tummy           =  0x3;
+    static constexpr uintptr_t pelvis          =  0x2;
+    // limbs (COD standard bone indices)
+    static constexpr uintptr_t left_shoulder   =  0xD;
+    static constexpr uintptr_t left_elbow      =  0xE;
+    static constexpr uintptr_t left_wrist      =  0xF;
+    static constexpr uintptr_t right_shoulder  = 0x21;
+    static constexpr uintptr_t right_elbow     = 0x22;
+    static constexpr uintptr_t right_wrist     = 0x23;
+    static constexpr uintptr_t left_hip        = 0x09;
+    static constexpr uintptr_t left_knee       = 0x0A;
+    static constexpr uintptr_t left_ankle      = 0x0B;
+    static constexpr uintptr_t right_hip       = 0x11;
+    static constexpr uintptr_t right_knee      = 0x12;
+    static constexpr uintptr_t right_ankle     = 0x13;
 };
 
 struct entity {
