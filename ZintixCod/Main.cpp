@@ -251,20 +251,26 @@ static void dma_thread_fn()
     }
 }
 
+// File-based DMA logger — global damit kein C++ Objekt in der Funktion
+static FILE* g_dlog = nullptr;
+static void DL(const char* s) {
+    if (g_dlog) { fprintf(g_dlog, "%s\n", s); fflush(g_dlog); }
+    printf("%s\n", s);
+}
+
 static void dma_loop_inner()
 {
-    // DMA-Thread hat eigenes Log
-    FILE* dlog = nullptr; fopen_s(&dlog, "zintix_dma.log", "w");
-    auto DL = [&dlog](const char* s) { if (dlog) { fprintf(dlog, "%s\n", s); fflush(dlog); } printf("%s\n", s); };
-
+    fopen_s(&g_dlog, "zintix_dma.log", "w");
     DL("[DMA] loop start");
+    DL("[DMA] declaring vars...");
     std::uint64_t ci = 0, cb = 0;
     DWORD last_decrypt = 0;
     int cycle = 0;
+    DL("[DMA] entering while loop...");
 
     while (g_running) {
-        if (cycle < 5) { // nur erste 5 Zyklen loggen
-            char buf[64]; snprintf(buf, sizeof(buf), "[DMA] cycle %d", cycle);
+        if (cycle < 5) {
+            char buf[64]; snprintf(buf, sizeof(buf), "[DMA] cycle %d start", cycle);
             DL(buf);
         }
         int back = 1 - g_front.load(std::memory_order_acquire);
@@ -283,16 +289,15 @@ static void dma_loop_inner()
             last_decrypt = now;
             if (cycle < 5) { char b[80]; snprintf(b,sizeof(b),"[DMA]  ci=0x%llX cb=0x%llX",(unsigned long long)ci,(unsigned long long)cb); DL(b); }
         }
-        if (!cod::is_heap(ci) || !cod::is_heap(cb)) { Sleep(10); ++cycle; continue; }
-
-        // RefDef
+        if (!cod::is_heap(ci) || !cod::is_heap(cb)) { if(cycle<5) DL("[DMA]  ci/cb invalid, skip"); Sleep(10); ++cycle; continue; }
+        if (cycle < 5) DL("[DMA]  refdef...");
         auto rp = cod::get_refdef_ptr(safe_read, nullptr, g_base);
         if (cod::is_heap(rp)) {
             auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
             if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
         }
 
-        // Camera
+        if (cycle < 5) DL("[DMA]  camera...");
         snap.cam_pos = {}; snap.cam_yaw = 0;
         auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
         if (camBase != 0 && cod::is_heap(camBase)) {
@@ -301,7 +306,7 @@ static void dma_loop_inner()
             snap.cam_yaw = cod::rd<cod::Vec2>(safe_read, nullptr, camBase + cod::camera::angles).y;
         }
 
-        // Local
+        if (cycle < 5) DL("[DMA]  local...");
         snap.local_idx = cod::read_local_index(safe_read, nullptr, ci);
         snap.local_team = 0;
         if (snap.local_idx >= 0 && snap.local_idx < cod::kMaxSlots) {
@@ -319,9 +324,10 @@ static void dma_loop_inner()
         // Bone base (decrypt)
         auto bone_base = cod::decrypt_bone_base(safe_read, nullptr, g_base, g_peb);
 
-        // Name array
+        if (cycle < 5) DL("[DMA]  bone+name...");
         auto na_base = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::name_array::ptr);
 
+        if (cycle < 5) DL("[DMA]  scatter1...");
         // === Spieler (Scatter-Read: 2 Batches statt ~3000 einzelne Reads) ===
         snap.player_count = 0;
 
@@ -567,7 +573,7 @@ static void dma_loop_inner()
         ++cycle;
         Sleep(1); // DMA-Thread pacing: verhindert 100% CPU, ~1ms reicht
     }
-    if (dlog) fclose(dlog);
+    if (g_dlog) fclose(g_dlog);
 }
 
 // ===== AIMBOT =====
