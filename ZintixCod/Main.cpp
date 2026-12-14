@@ -209,8 +209,20 @@ static void dma_thread_fn()
         // --- Phase 3: Bone-Positionen (braucht die mtx-Pointer aus Phase 2) ---
         struct BoneRaw { float x, y, z; };
         BoneRaw bone_raw[cod::kMaxSlots][7] = {};
-        static const int bone_ids[] = { cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
+        static const uint32_t logical_bone_ids[] = { cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
             cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet };
+
+        // Bone-Indices einmal auflösen (get_bone_index entschlüsselt den echten Matrix-Index)
+        static uint16_t resolved_bones[7] = {};
+        static bool bones_resolved = false;
+        if (!bones_resolved) {
+            for (int b = 0; b < 7; ++b)
+                resolved_bones[b] = cod::get_bone_index(dma_read, nullptr, g_base, logical_bone_ids[b]);
+            bones_resolved = true;
+            printf("[DMA] Bone-Indices: ");
+            for (int b = 0; b < 7; ++b) printf("%d->%d ", logical_bone_ids[b], resolved_bones[b]);
+            printf("\n");
+        }
 
         auto scatter3 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
         bool has_bone_scatter = false;
@@ -220,7 +232,7 @@ static void dma_thread_fn()
                 auto mtx = details[i].bone_mtx;
                 if (!cod::is_heap(mtx)) continue;
                 for (int b = 0; b < 7; ++b) {
-                    auto entry = mtx + (uint64_t)bone_ids[b] * 0x20;
+                    auto entry = mtx + (uint64_t)resolved_bones[b] * 0x20;
                     VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x0C, 4, (PBYTE)&bone_raw[i][b].x, nullptr);
                     VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x1C, 4, (PBYTE)&bone_raw[i][b].y, nullptr);
                     VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x2C, 4, (PBYTE)&bone_raw[i][b].z, nullptr);

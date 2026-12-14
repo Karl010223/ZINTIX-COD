@@ -357,7 +357,10 @@ do_dump:
     int found = 0;
     for (auto& g : dump.globals) if (g.found) found++;
     if (found == 0) {
-        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Dump fehlgeschlagen", pe.timestamp);
+        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Dump fehlgeschlagen — verwende kompilierte Offsets", pe.timestamp);
+        printf("[OFFSET] Autodump hat keine Offsets gefunden.\n");
+        printf("[OFFSET] Kompilierte Offsets (Vyper Build 0x6B0296AE) werden verwendet.\n");
+        printf("[OFFSET] Fuer neue Builds: Vyper-Offsets ueber Worker hochladen.\n");
         return false;
     }
 
