@@ -31,6 +31,7 @@
 #include "ESP/AimDevice.h"
 #include "Config/ConfigIO.h"
 #include "Fonts/InterMediumData.h"
+#include "Resources/DllExtractor.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -393,6 +394,7 @@ int main(int, char**)
     AllocConsole();
     FILE* f = nullptr; freopen_s(&f, "CONOUT$", "w", stdout);
     printf("=== ZINTIX COD ===\n");
+    dllextract::extract_all(); // DLLs aus EXE extrahieren falls noetig
     config::load_all();
     zx::i_dma_state = 0; zx::i_aimdev_state = 0;
 

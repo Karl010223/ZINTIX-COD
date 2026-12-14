@@ -65,6 +65,10 @@
       <ExcludedFromBuild>true</ExcludedFromBuild>
     </ClCompile>
     <None Include="Dumper\signatures.json" />
+    <ClInclude Include="Fonts\InterMediumData.h" />
+    <ClInclude Include="Resources\DllExtractor.h" />
+    <ClInclude Include="Resources\resource_ids.h" />
+    <ResourceCompile Include="Resources\embedded_dlls.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
