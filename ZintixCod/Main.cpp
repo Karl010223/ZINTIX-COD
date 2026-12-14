@@ -79,9 +79,22 @@ struct PlayerSnap {
     bool has_bones;
 };
 
+struct WorldItem {
+    cod::Vec3 pos;
+    float dist;
+    uint16_t item_id;
+    uint8_t type; // 0=loot, 1=buy station, 2=vehicle, 3=supply, 4=contract, 5=trap
+    char label[16];
+};
+
 struct FrameSnap {
     PlayerSnap players[cod::kMaxSlots];
     int player_count;
+    // World ESP cache
+    static constexpr int MAX_WORLD = 256;
+    WorldItem world[MAX_WORLD];
+    int world_count;
+    // Camera
     cod::RefDef refdef;
     cod::Vec3 cam_pos;
     float cam_yaw;
@@ -319,6 +332,66 @@ static void dma_thread_fn()
             }
 
             ++snap.player_count;
+        }
+
+        // --- World ESP: Loot + Entities im DMA-Thread cachen ---
+        snap.world_count = 0;
+        if (zx::b_world && snap.valid) {
+            const cod::Vec3& worg = snap.cam_pos;
+            const float max_wd = (float)zx::i_world_dist;
+
+            // Loot-Array lesen (batch: gueltige Items sammeln, dann Positionen lesen)
+            const uint64_t loot_base = cod::rd<uint64_t>(dma_read, nullptr, g_base + cod::loot::ptr);
+            if (cod::is_heap(loot_base)) {
+                for (int li = 0; li < 4096 && snap.world_count < FrameSnap::MAX_WORLD; ++li) {
+                    const uint64_t entry = loot_base + (uint64_t)li * cod::loot::size;
+                    const auto v1 = cod::rd<uint8_t>(dma_read, nullptr, entry + cod::loot::valid1);
+                    const auto v2 = cod::rd<uint8_t>(dma_read, nullptr, entry + cod::loot::valid2);
+                    if (!v1 && !v2) continue;
+                    const auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, entry + cod::loot::pos);
+                    if (!cod::plausible_pos(pos)) continue;
+                    const float dist = cod::dist_m(worg, pos);
+                    if (dist > max_wd) continue;
+                    const auto iid = cod::rd<uint16_t>(dma_read, nullptr, entry + 0x240);
+                    auto& w = snap.world[snap.world_count];
+                    w.pos = pos; w.dist = dist; w.item_id = iid; w.type = 0;
+                    // Classify
+                    if (iid >= 100)      { strncpy(w.label, "Weapon", 15); if (!zx::b_w_weapons) continue; }
+                    else if (iid >= 51 && iid <= 70)  { strncpy(w.label, "Ammo", 15);   if (!zx::b_w_ammo) continue; }
+                    else if (iid >= 71 && iid <= 80)  { strncpy(w.label, "Cash", 15);   if (!zx::b_w_cash) continue; }
+                    else if (iid >= 1 && iid <= 10)   { strncpy(w.label, "Plates", 15); if (!zx::b_w_plates) continue; }
+                    else if (iid >= 11 && iid <= 15)  { strncpy(w.label, "Self-Rev", 15); if (!zx::b_w_selfrevive) continue; }
+                    else if (iid >= 16 && iid <= 20)  { strncpy(w.label, "Gas Mask", 15); if (!zx::b_w_gasmask) continue; }
+                    else if (iid >= 21 && iid <= 50)  { strncpy(w.label, "Killstreak", 15); if (!zx::b_w_killstreaks) continue; }
+                    else { strncpy(w.label, "Loot", 15); if (!zx::b_w_crates) continue; }
+                    ++snap.world_count;
+                }
+            }
+
+            // Entities (buy stations, vehicles, contracts, traps)
+            for (int ei = 0; ei < 2048 && snap.world_count < FrameSnap::MAX_WORLD; ++ei) {
+                const uint64_t e = g_base + cod::entity::predictedPlayerEntity + (uint64_t)ei * cod::entity::size;
+                const auto ev = cod::rd<uint8_t>(dma_read, nullptr, e + cod::entity::local_valid);
+                if (!ev) continue;
+                const auto et = cod::rd<uint16_t>(dma_read, nullptr, e + cod::entity::nextState_eType);
+                uint8_t wt; const char* wl; bool wen;
+                switch (et) {
+                    case 4:  wt = 1; wl = "Buy Station"; wen = zx::b_w_buystation; break;
+                    case 5:  wt = 2; wl = "Vehicle";     wen = zx::b_w_vehicles;    break;
+                    case 12: wt = 4; wl = "Contract";    wen = zx::b_w_contracts;   break;
+                    case 14: wt = 5; wl = "Trap";        wen = zx::b_w_traps;       break;
+                    default: continue;
+                }
+                if (!wen) continue;
+                const auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, e + cod::entity::local_pos);
+                if (!cod::plausible_pos(pos)) continue;
+                const float dist = cod::dist_m(worg, pos);
+                if (dist > max_wd) continue;
+                auto& w = snap.world[snap.world_count];
+                w.pos = pos; w.dist = dist; w.item_id = 0; w.type = wt;
+                strncpy(w.label, wl, 15); w.label[15] = '\0';
+                ++snap.world_count;
+            }
         }
 
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
@@ -756,6 +829,52 @@ int main(int, char**)
                     bool tm = snap.players[i].team == snap.local_team && snap.players[i].team != 0;
                     esp::draw_radar_dot(dl, snap.cam_pos, snap.cam_yaw, snap.players[i].pos,
                         rx, ry, rr, zx::f_radar_zoom*100, tm ? esp::col4(zx::col_team) : esp::col4(zx::col_visible), true);
+                }
+            }
+
+            // --- World ESP (aus Cache, keine DMA-Reads) ---
+            if (zx::b_world) {
+                for (int wi = 0; wi < snap.world_count; ++wi) {
+                    const auto& w = snap.world[wi];
+                    esp::Vec2i ws{};
+                    if (!esp::w2s_cam(snap.refdef, org, w.pos, ws)) continue;
+
+                    // Farbe je nach Typ
+                    ImU32 wc;
+                    switch (w.type) {
+                        case 0: // loot — Farbe nach item_id Bereich
+                            if (w.item_id >= 100)     wc = esp::col4(zx::b_w_weapons_col);
+                            else if (w.item_id >= 51)  wc = esp::col4(zx::b_w_ammo_col);
+                            else if (w.item_id >= 1 && w.item_id <= 10)  wc = esp::col4(zx::b_w_plates_col);
+                            else if (w.item_id >= 71)  wc = esp::col4(zx::b_w_cash_col);
+                            else if (w.item_id >= 21)  wc = esp::col4(zx::b_w_killstreaks_col);
+                            else if (w.item_id >= 16)  wc = esp::col4(zx::b_w_gasmask_col);
+                            else if (w.item_id >= 11)  wc = esp::col4(zx::b_w_selfrevive_col);
+                            else wc = esp::col4(zx::b_w_crates_col);
+                            break;
+                        case 1: wc = esp::col4(zx::b_w_buystation_col); break;
+                        case 2: wc = esp::col4(zx::b_w_vehicles_col); break;
+                        case 3: wc = esp::col4(zx::b_w_supply_col); break;
+                        case 4: wc = esp::col4(zx::b_w_contracts_col); break;
+                        case 5: wc = esp::col4(zx::b_w_traps_col); break;
+                        default: wc = IM_COL32(200, 200, 200, 180); break;
+                    }
+
+                    // Icon
+                    if (w.type == 0 && w.item_id >= 100)
+                        dl->AddRectFilled(ImVec2(ws.x - 3, ws.y - 2), ImVec2(ws.x + 3, ws.y + 2), wc);
+                    else if (w.type >= 1)  {
+                        dl->AddCircleFilled(ImVec2(ws.x, ws.y), 4.0f, wc);
+                        dl->AddCircle(ImVec2(ws.x, ws.y), 6.0f, wc, 0, 1.0f);
+                    } else
+                        dl->AddCircleFilled(ImVec2(ws.x, ws.y), 3.0f, wc);
+
+                    if (zx::b_world_names)
+                        esp::draw_text_outline(dl, ws.x + 6.0f, ws.y - 6.0f, wc, w.label);
+                    if (zx::b_world_dist) {
+                        char db[16]; snprintf(db, sizeof(db), "%.0fm", w.dist);
+                        esp::draw_text_outline(dl, ws.x + 6.0f, ws.y + 6.0f, IM_COL32(180, 180, 180, 200), db);
+                    }
                 }
             }
         }
