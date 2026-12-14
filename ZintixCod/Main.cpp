@@ -841,12 +841,14 @@ int main(int, char**)
     zx::ApplyStyle();
     esp::g_overlay_w = g_screen_w; esp::g_overlay_h = g_screen_h;
     L("[STEP] starting DMA thread...");
-    if (clog) { fclose(clog); clog = nullptr; } // close log before DMA thread (es kann jetzt in der Konsole weiterlaufen)
 
     std::thread dma_thr(dma_thread_fn);
+    L("[STEP] DMA thread started, entering render loop...");
 
     MSG msg{};
+    static int frame = 0;
     while (true) {
+        if (frame < 3) { char fb[48]; snprintf(fb,sizeof(fb),"[MAIN] frame %d: PeekMessage", frame); L(fb); }
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) goto done;
             TranslateMessage(&msg); DispatchMessageW(&msg);
@@ -868,9 +870,12 @@ int main(int, char**)
         menu_key_was_down = menu_key_down;
         ImGui::GetIO().MouseDrawCursor = g_menu;
 
+        if (frame < 3) L("[MAIN] snap copy...");
         const auto snap = g_snap[g_front.load(std::memory_order_acquire)]; // Kopie, nicht Referenz (race safety)
+        if (frame < 3) L("[MAIN] aimbot...");
         do_aimbot(snap);
 
+        if (frame < 3) L("[MAIN] ImGui NewFrame...");
         ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2((float)g_screen_w, (float)g_screen_h));
@@ -1079,16 +1084,19 @@ int main(int, char**)
             }
         }
 
+        if (frame < 3) L("[MAIN] ImGui::End + Render...");
         ImGui::End();
         if (g_menu) zx::Render();
         cloudcfg::tick();
         if (zx::g_save_local_pending) { config::save_all(); zx::g_save_local_pending = false; }
         ImGui::Render();
+        if (frame < 3) L("[MAIN] Present...");
         float clr[4] = {0,0,0,0};
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_ctx->ClearRenderTargetView(g_rtv, clr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_swap->Present(0, 0);
+        ++frame;
         Sleep(1); // Frame-Limiter: ohne das 100% CPU auf einem Kern
 
         static DWORD lt = 0; DWORD now = GetTickCount();
@@ -1096,6 +1104,7 @@ int main(int, char**)
     }
 
 done:
+    if (clog) { fprintf(clog, "[MAIN] shutdown\n"); fclose(clog); }
     config::save_all();
     g_running = false;
     if (dma_thr.joinable()) dma_thr.join();
