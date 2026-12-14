@@ -332,25 +332,15 @@ static void dma_thread_fn()
             auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
             if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
         }
-        // Camera: Pos + Angles in EINEM Read → Forward/Right/Up BERECHNEN.
-        // Kein RefDef fuer Achsen → kein Frame-Mismatch (RobRun-Trick).
+        // Camera aus camera_base (Dev-Doku: unverschluesselt, 2 Schritte).
+        // RefDef-Achsen bleiben wie gelesen (axis[0]=fwd, [1]=right, [2]=up bei 0x24).
+        // Timing: RefDef + Camera direkt hintereinander → minimaler Frame-Versatz.
         snap.cam_pos = {}; snap.cam_yaw = 0;
         auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
         if (camBase != 0 && cod::is_heap(camBase)) {
-            // 20 bytes: Vec3 pos (12) + Vec2 angles (8), ein DMA-Read
-            struct CamBlock { cod::Vec3 pos; cod::Vec2 angles; };
-            auto cb = cod::rd<CamBlock>(safe_read, nullptr, camBase + cod::camera::pos);
-            if (cod::plausible_pos(cb.pos)) {
-                snap.cam_pos = cb.pos;
-                snap.cam_yaw = cb.angles.y;
-                // Achsen aus Angles (gleicher Frame wie Position!)
-                constexpr float d2r = 3.14159265f / 180.0f;
-                float cp = std::cos(cb.angles.x * d2r), sp = std::sin(cb.angles.x * d2r);
-                float cy = std::cos(cb.angles.y * d2r), sy = std::sin(cb.angles.y * d2r);
-                snap.refdef.axis[0] = { cp*cy, cp*sy, -sp };       // forward
-                snap.refdef.axis[1] = { sy, -cy, 0.0f };           // right
-                snap.refdef.axis[2] = { sp*cy, sp*sy, cp };        // up
-            }
+            auto cam = cod::rd<cod::Vec3>(safe_read, nullptr, camBase + cod::camera::pos);
+            if (cod::plausible_pos(cam)) snap.cam_pos = cam;
+            snap.cam_yaw = cod::rd<cod::Vec2>(safe_read, nullptr, camBase + cod::camera::angles).y;
         }
 
         if (cycle < 5) DL("[DMA]  local...");
