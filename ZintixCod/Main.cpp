@@ -105,6 +105,54 @@ struct FrameSnap {
 static FrameSnap g_snap[2]{};
 static std::atomic<int> g_front{0};
 
+// --- Interpolation: smooth ESP positions between DMA frames ---
+struct LerpPlayer {
+    cod::Vec3 pos{}, head_pos{};
+    cod::Vec3 bones[PlayerSnap::BONE_COUNT]{};
+    bool active = false;
+};
+static LerpPlayer g_lerp[cod::kMaxSlots]{};
+
+inline cod::Vec3 vec_lerp(const cod::Vec3& a, const cod::Vec3& b, float t) {
+    return { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t };
+}
+
+// Aktualisiert die Lerp-States Richtung aktueller Snap-Positionen
+// t = 0.3-0.5 pro Render-Frame ergibt smooth movement
+static void update_lerp(const FrameSnap& snap, float t) {
+    for (int i = 0; i < cod::kMaxSlots; ++i) {
+        const auto& pl = snap.players[i];
+        auto& lp = g_lerp[i];
+        if (!pl.valid) { lp.active = false; continue; }
+        if (!lp.active) {
+            // Erster Frame: direkt auf Position setzen (kein Lerp von 0,0,0)
+            lp.pos = pl.pos;
+            lp.head_pos = pl.head_pos;
+            for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) lp.bones[b] = pl.bones[b];
+            lp.active = true;
+        } else {
+            lp.pos = vec_lerp(lp.pos, pl.pos, t);
+            lp.head_pos = vec_lerp(lp.head_pos, pl.head_pos, t);
+            if (pl.has_bones) {
+                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b)
+                    lp.bones[b] = vec_lerp(lp.bones[b], pl.bones[b], t);
+            }
+        }
+    }
+}
+
+// Distance-based alpha: 100% bis 70% der max-dist, dann linear fade auf 0%
+inline float dist_alpha(float dist, float max_dist) {
+    if (dist < max_dist * 0.7f) return 1.0f;
+    return 1.0f - (dist - max_dist * 0.7f) / (max_dist * 0.3f);
+}
+
+inline ImU32 apply_alpha(ImU32 col, float a) {
+    if (a >= 1.0f) return col;
+    int alpha = (int)((float)((col >> 24) & 0xFF) * a);
+    return (col & 0x00FFFFFF) | ((ImU32)(alpha < 0 ? 0 : (alpha > 255 ? 255 : alpha)) << 24);
+}
+
 // ===== DMA THREAD =====
 static void dma_thread_fn()
 {
@@ -690,10 +738,14 @@ int main(int, char**)
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
 
         if (snap.valid && zx::b_esp) {
+            // Smooth: Lerp-Positionen updaten (t=0.35 = smooth, nicht matschig)
+            update_lerp(snap, 0.35f);
             const cod::Vec3& org = snap.cam_pos;
             const float scx = (float)g_screen_w * 0.5f, scy = (float)g_screen_h * 0.5f;
+            const float max_d = (float)zx::i_espdist;
 
             // FOV circle
             if (zx::b_draw_fov && zx::b_aimbot) {
@@ -705,24 +757,31 @@ int main(int, char**)
             for (int i = 0; i < cod::kMaxSlots; ++i) {
                 const auto& pl = snap.players[i];
                 if (!pl.valid) continue;
+                const auto& lp = g_lerp[i];
+                if (!lp.active) continue;
 
+                // Benutze interpolierte Positionen statt roher Snap-Daten
                 esp::Vec2i sf{}, sh{};
-                if (!esp::w2s_cam(snap.refdef, org, pl.pos, sf)) continue;
-                if (!esp::w2s_cam(snap.refdef, org, pl.head_pos, sh)) continue;
+                if (!esp::w2s_cam(snap.refdef, org, lp.pos, sf)) continue;
+                if (!esp::w2s_cam(snap.refdef, org, lp.head_pos, sh)) continue;
 
                 float bh = sf.y - sh.y;
                 if (bh < 0) { bh = -bh; esp::Vec2i t = sf; sf = sh; sh = t; }
 
+                // Distance fade: ab 70% der max-dist langsam transparent
+                const float da = dist_alpha(pl.dist, max_d);
+                if (da <= 0.01f) continue;
+
                 bool is_tm = (pl.team == snap.local_team && pl.team != 0);
                 const float* base_col = is_tm ? zx::col_team : zx::col_visible;
-                ImU32 col = esp::col4(base_col);
+                ImU32 col = apply_alpha(esp::col4(base_col), da);
 
                 // --- Snaplines ---
                 if (zx::b_esp_snap) {
                     dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y),
-                        IM_COL32(0, 0, 0, 40), 2.0f);
+                        apply_alpha(IM_COL32(0, 0, 0, 40), da), 2.0f);
                     dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y),
-                        esp::col4a(zx::b_esp_snap_col, 0.8f), 1.0f);
+                        apply_alpha(esp::col4a(zx::b_esp_snap_col, 0.8f), da), 1.0f);
                 }
 
                 float box_cx = sh.x;
@@ -777,9 +836,10 @@ int main(int, char**)
                         esp::draw_text_outline(dl, sf.x + 5, sf.y + 7, esp::col4(zx::b_esp_name_col), pl.name);
                 }
 
-                // --- Full-body Skeleton (19 bones) ---
+                // --- Full-body Skeleton (19 bones, interpoliert) ---
                 if (zx::b_esp_skel && pl.has_bones) {
-                    ImU32 skel_col = esp::col4(zx::b_esp_skel_col);
+                    ImU32 skel_col = apply_alpha(esp::col4(zx::b_esp_skel_col), da);
+                    ImU32 skel_bg = apply_alpha(IM_COL32(0, 0, 0, 120), da);
                     // Bone links: spine + arms + legs
                     static const int links[][2] = {
                         {0,1},{1,2},{2,3},{3,4},{4,5},{5,6}, // spine
@@ -790,23 +850,23 @@ int main(int, char**)
                     };
                     for (auto& lk : links) {
                         esp::Vec2i sa{}, sb{};
-                        if (esp::w2s_cam(snap.refdef, org, pl.bones[lk[0]], sa) &&
-                            esp::w2s_cam(snap.refdef, org, pl.bones[lk[1]], sb)) {
-                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0,0,0,120), zx::f_skel_thick + 1.2f);
+                        if (esp::w2s_cam(snap.refdef, org, lp.bones[lk[0]], sa) &&
+                            esp::w2s_cam(snap.refdef, org, lp.bones[lk[1]], sb)) {
+                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), skel_bg, zx::f_skel_thick + 1.2f);
                             dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), skel_col, zx::f_skel_thick);
                         }
                     }
                     // Head circle
                     if (zx::b_esp_head_dot) {
                         esp::Vec2i hd{}, nk{};
-                        if (esp::w2s_cam(snap.refdef, org, pl.bones[5], hd)) {
+                        if (esp::w2s_cam(snap.refdef, org, lp.bones[5], hd)) {
                             float r = 5.0f;
-                            if (esp::w2s_cam(snap.refdef, org, pl.bones[4], nk)) {
+                            if (esp::w2s_cam(snap.refdef, org, lp.bones[4], nk)) {
                                 float dx = hd.x - nk.x, dy = hd.y - nk.y;
                                 r = sqrtf(dx*dx + dy*dy) * 0.7f;
                                 if (r < 3.0f) r = 3.0f; if (r > 14.0f) r = 14.0f;
                             }
-                            dl->AddCircle(ImVec2(hd.x, hd.y), r, IM_COL32(0,0,0,120), 16, zx::f_skel_thick + 1.2f);
+                            dl->AddCircle(ImVec2(hd.x, hd.y), r, skel_bg, 16, zx::f_skel_thick + 1.2f);
                             dl->AddCircle(ImVec2(hd.x, hd.y), r, skel_col, 16, zx::f_skel_thick);
                         }
                     }
