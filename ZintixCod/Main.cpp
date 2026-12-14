@@ -355,13 +355,20 @@ static void dma_loop_inner()
         ValidSlot valid_slots[cod::kMaxSlots];
         int valid_count = 0;
 
+        int total_valid = 0, filtered_team = 0, filtered_pos = 0;
         for (int i = 0; i < cod::kMaxSlots; ++i) {
             snap.players[i].valid = false;
             if (i == snap.local_idx) continue;
             if (!slots[i].valid) continue;
-            if (slots[i].team == snap.local_team && slots[i].team != 0 && zx::b_ignore_team) continue;
-            if (!cod::is_heap(slots[i].pos_ptr)) continue;
+            total_valid++;
+            if (slots[i].team == snap.local_team && slots[i].team != 0 && zx::b_ignore_team) { filtered_team++; continue; }
+            if (!cod::is_heap(slots[i].pos_ptr)) { filtered_pos++; continue; }
             valid_slots[valid_count++] = { i, cb + (std::uint64_t)i * cod::player::size, slots[i].pos_ptr };
+        }
+        if (cycle < 5) {
+            char fb[128]; snprintf(fb,sizeof(fb),"[DMA]  slots: total_valid=%d team_filtered=%d bad_pos=%d passed=%d local_team=%d",
+                total_valid, filtered_team, filtered_pos, valid_count, snap.local_team);
+            DL(fb);
         }
 
         // pos + health + name + bone_ptr in einem Scatter
@@ -412,22 +419,30 @@ static void dma_loop_inner()
             cod::bone::right_hip, cod::bone::right_knee, cod::bone::right_ankle,
         };
 
-        // Bone-Indices auflösen — max 10 Versuche, dann aufgeben (Skeleton geht dann nicht, aber Box-ESP schon)
+        // Bone-Indices: erst get_bone_index versuchen, dann Fallback auf direkte IDs
         static uint16_t resolved_bones[PlayerSnap::BONE_COUNT] = {};
         static bool bones_resolved = false;
         static int bone_attempts = 0;
-        if (!bones_resolved && bone_attempts < 10 && cod::is_heap(bone_base)) {
-            bone_attempts++;
-            bool all_ok = true;
-            for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
-                resolved_bones[b] = cod::get_bone_index(safe_read, nullptr, g_base, logical_bone_ids[b]);
-                if (resolved_bones[b] == 0 && logical_bone_ids[b] != 0) all_ok = false;
+        if (!bones_resolved && cod::is_heap(bone_base)) {
+            if (bone_attempts < 5) {
+                // Versuche verschlüsselte Indices aufzulösen
+                bone_attempts++;
+                bool all_ok = true;
+                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
+                    resolved_bones[b] = cod::get_bone_index(safe_read, nullptr, g_base, logical_bone_ids[b]);
+                    if (resolved_bones[b] == 0 && logical_bone_ids[b] != 0) all_ok = false;
+                }
+                if (all_ok) {
+                    bones_resolved = true;
+                    printf("[DMA] Bone-Indices resolved (encrypted, %d bones)\n", PlayerSnap::BONE_COUNT);
+                }
             }
-            if (all_ok) {
+            if (!bones_resolved && bone_attempts >= 5) {
+                // Fallback: direkte IDs benutzen (funktioniert bei vielen Builds)
+                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b)
+                    resolved_bones[b] = (uint16_t)logical_bone_ids[b];
                 bones_resolved = true;
-                printf("[DMA] Bone-Indices resolved (%d bones)\n", PlayerSnap::BONE_COUNT);
-            } else if (bone_attempts >= 10) {
-                printf("[DMA] Bone resolution gave up after 10 attempts — Skeleton ESP deaktiviert\n");
+                printf("[DMA] Bone-Indices: Fallback auf direkte IDs (%d bones)\n", PlayerSnap::BONE_COUNT);
             }
         }
 
