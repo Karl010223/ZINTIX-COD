@@ -235,22 +235,6 @@ static void __declspec(noinline) safe_scatter_prep(VMMDLL_SCATTER_HANDLE h, uint
     }
 }
 
-// Innere DMA-Loop: in separater Funktion wegen SEH + C++ Einschränkung
-static void dma_loop_inner();
-
-static void dma_thread_fn()
-{
-    printf("[DMA-Thread] Gestartet\n");
-    // Top-level SEH um den gesamten Thread — fängt alles was safe_read/safe_scatter nicht abfängt
-    __try {
-        dma_loop_inner();
-    } __except(EXCEPTION_EXECUTE_HANDLER) {
-        printf("[DMA-Thread] FATALER CRASH im DMA-Thread (0x%08X) — Thread beendet\n", GetExceptionCode());
-        MessageBoxA(nullptr, "DMA-Thread ist abgestuerzt.\nDas Overlay bleibt offen, aber ESP ist deaktiviert.\n\nBitte melde das im Support.",
-            "ZINTIX DMA Crash", MB_OK | MB_ICONERROR | MB_TOPMOST);
-    }
-}
-
 // File-based DMA logger — global damit kein C++ Objekt in der Funktion
 static FILE* g_dlog = nullptr;
 static void DL(const char* s) {
@@ -258,8 +242,9 @@ static void DL(const char* s) {
     printf("%s\n", s);
 }
 
-static void dma_loop_inner()
+static void dma_thread_fn()
 {
+    printf("[DMA-Thread] Gestartet\n");
     fopen_s(&g_dlog, "zintix_dma.log", "w");
     DL("[DMA] loop start");
     DL("[DMA] declaring vars...");
