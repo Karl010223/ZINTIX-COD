@@ -399,11 +399,49 @@ int main(int, char**)
     config::load_all();
     zx::i_dma_state = 0; zx::i_aimdev_state = 0;
 
-    g_screen_w = GetSystemMetrics(SM_CXSCREEN);
-    g_screen_h = GetSystemMetrics(SM_CYSCREEN);
-    int sx = 0, sy = 0;
-    if (GetSystemMetrics(SM_CMONITORS) > 1) { sx = g_screen_w; g_screen_w = 1920; g_screen_h = 1080; }
-    printf("[MONITOR] %dx%d at (%d,%d)\n", g_screen_w, g_screen_h, sx, sy);
+    // Monitore erkennen
+    struct MonInfo { int x, y, w, h; char name[32]; };
+    static MonInfo g_monitors[8] = {};
+    static int g_mon_count = 0;
+    {
+        struct EnumCtx { MonInfo* m; int* n; };
+        EnumCtx ectx = { g_monitors, &g_mon_count };
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* ctx = (EnumCtx*)lp;
+            if (*ctx->n >= 8) return TRUE;
+            MONITORINFOEXA mi{}; mi.cbSize = sizeof(mi);
+            GetMonitorInfoA(hm, &mi);
+            auto& m = ctx->m[*ctx->n];
+            m.x = mi.rcMonitor.left; m.y = mi.rcMonitor.top;
+            m.w = mi.rcMonitor.right - mi.rcMonitor.left;
+            m.h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+            snprintf(m.name, sizeof(m.name), "Monitor %d (%dx%d)", *ctx->n + 1, m.w, m.h);
+            (*ctx->n)++;
+            return TRUE;
+        }, (LPARAM)&ectx);
+        // Monitor-Namen ins Menu uebernehmen
+        static char mon_names_buf[8][32] = {};
+        static const char* mon_name_ptrs[8] = {};
+        for (int i = 0; i < g_mon_count && i < 8; i++) {
+            strncpy_s(mon_names_buf[i], g_monitors[i].name, 31);
+            mon_name_ptrs[i] = mon_names_buf[i];
+        }
+        // zx menu items updaten
+        for (int i = 0; i < g_mon_count && i < 8; i++)
+            zx::i_overlay_monitor_items_dyn[i] = mon_name_ptrs[i];
+        zx::i_overlay_monitor_count = g_mon_count;
+    }
+    // Gewaehlten Monitor benutzen (aus Config oder Default 2. Monitor)
+    int mon_idx = zx::i_overlay_monitor;
+    if (mon_idx < 0 || mon_idx >= g_mon_count) mon_idx = (g_mon_count > 1) ? 1 : 0;
+    int sx = g_monitors[mon_idx].x;
+    int sy = g_monitors[mon_idx].y;
+    g_screen_w = g_monitors[mon_idx].w;
+    g_screen_h = g_monitors[mon_idx].h;
+    printf("[MONITOR] %d Monitor(e) erkannt\n", g_mon_count);
+    for (int i = 0; i < g_mon_count; i++)
+        printf("[MONITOR]   %s at (%d,%d)%s\n", g_monitors[i].name, g_monitors[i].x, g_monitors[i].y, i == mon_idx ? " <-- OVERLAY" : "");
+    printf("[MONITOR] Overlay: %dx%d at (%d,%d)\n", g_screen_w, g_screen_h, sx, sy);
 
     // Lizenz-Check (ohne gueltigen Key kein Start)
     printf("[LICENSE] Pruefe Lizenz...\n");

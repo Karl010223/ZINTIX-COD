@@ -123,7 +123,9 @@ namespace zx {
     inline float f_makcu_strength = 1.0f; // Makcu Controller: Pixel->Zaehler (0.5=sanft, 2.0=aggressiv)
     inline const char* const i_aimdev_baud_items[] = { "115200", "4000000", "9600" };
     inline int   i_overlay_monitor = 1;
-    inline const char* const i_overlay_monitor_items[] = { "Monitor 1 (2560×1440)", "Monitor 2 (1920×1080)", "Monitor 3 (1920×1080)" };
+    // Dynamisch gefuellt beim Start aus EnumDisplayMonitors
+    inline const char* i_overlay_monitor_items_dyn[8] = { "Monitor 1", "Monitor 2", "Monitor 3", "Monitor 4", "Monitor 5", "Monitor 6", "Monitor 7", "Monitor 8" };
+    inline int   i_overlay_monitor_count = 2;
     inline int   i_overlay_mode = 0;
     inline const char* const i_overlay_mode_items[] = { "Fuser", "2. Monitor", "Fenster" };
     inline int   i_fps = 144;
@@ -544,7 +546,7 @@ namespace zx {
             if (Button(T("DMA neu verbinden", "Reconnect DMA"), 1)) { /* TODO: Aktion */ }
             EndCard();
             BeginCard("##c4_0_1", "Overlay");
-            Combo(T("Bildschirm", "Monitor"), &i_overlay_monitor, i_overlay_monitor_items, IM_ARRAYSIZE(i_overlay_monitor_items));
+            Combo(T("Bildschirm", "Monitor"), &i_overlay_monitor, i_overlay_monitor_items_dyn, i_overlay_monitor_count);
             Label(T("Overlay-Modus", "Overlay mode")); { const char* it[] = { "Fuser", "2. Monitor", T("Fenster", "Window") }; Segment("##i_overlay_mode", &i_overlay_mode, it, IM_ARRAYSIZE(it)); }
             Slider<int>("Overlay FPS", &i_fps, 30, 360, "%d");
             Check("VSync", &b_vsync);
