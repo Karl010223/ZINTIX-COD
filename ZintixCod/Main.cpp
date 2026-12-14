@@ -332,12 +332,23 @@ static void dma_thread_fn()
             auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
             if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
         }
-        // Camera aus camera_base (einzige zuverlaessige Quelle)
+        // Camera aus camera_base + Smoothing (reduziert Jitter vom Frame-Mismatch mit RefDef)
         snap.cam_pos = {}; snap.cam_yaw = 0;
+        static cod::Vec3 smooth_cam = {};
         auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
         if (camBase != 0 && cod::is_heap(camBase)) {
             auto cam = cod::rd<cod::Vec3>(safe_read, nullptr, camBase + cod::camera::pos);
-            if (cod::plausible_pos(cam)) snap.cam_pos = cam;
+            if (cod::plausible_pos(cam)) {
+                // Smooth: 70% neuer Wert + 30% alter -> weniger Zucken, kaum mehr Lag
+                if (cod::plausible_pos(smooth_cam)) {
+                    smooth_cam.x += (cam.x - smooth_cam.x) * 0.7f;
+                    smooth_cam.y += (cam.y - smooth_cam.y) * 0.7f;
+                    smooth_cam.z += (cam.z - smooth_cam.z) * 0.7f;
+                } else {
+                    smooth_cam = cam;
+                }
+                snap.cam_pos = smooth_cam;
+            }
             snap.cam_yaw = cod::rd<cod::Vec2>(safe_read, nullptr, camBase + cod::camera::angles).y;
         }
 
