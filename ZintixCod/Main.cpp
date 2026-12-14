@@ -165,21 +165,21 @@ inline ImU32 apply_alpha(ImU32 col, float a) {
 }
 
 // ===== DMA THREAD =====
-// SEH-safe decrypt wrapper (C-kompatibel, keine C++ Objekte mit Destruktoren)
-static int __declspec(noinline) safe_decrypt(
-    std::uint64_t* out_ci, std::uint64_t* out_cb, std::uint64_t base, std::uint64_t peb)
+// SEH-safe DMA read wrapper — fängt ALLE Crashes im DMA-Zyklus ab
+static int __declspec(noinline) safe_dma_read(void* ctx, std::uint64_t addr, void* dst, std::size_t size)
 {
     __try {
-        *out_ci = cod::decrypt_client_info(dma_read, nullptr, base, peb);
-        if (cod::is_heap(*out_ci))
-            *out_cb = cod::decrypt_client_base(dma_read, nullptr, base, peb, *out_ci);
-        return 1;
+        return dma_read(ctx, addr, dst, size) ? 1 : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER) {
-        printf("[DMA] CRASH in decrypt (0x%08X) — Offsets passen nicht zum Build\n",
-            GetExceptionCode());
-        *out_ci = 0; *out_cb = 0;
+        memset(dst, 0, size);
         return 0;
     }
+}
+
+// Wrapper ReadFn die niemals crasht
+static bool safe_read(void* ctx, std::uint64_t addr, void* dst, std::size_t size)
+{
+    return safe_dma_read(ctx, addr, dst, size) != 0;
 }
 
 static void dma_thread_fn()
@@ -194,52 +194,51 @@ static void dma_thread_fn()
         snap.valid = false;
         DWORD now = GetTickCount();
 
-        // Decrypt (alle 500ms) — in SEH-wrapper, crasht nicht bei falschen Offsets
+        // Decrypt (alle 500ms) — safe_read fängt Crashes ab
         if (now - last_decrypt > 500 || !ci) {
-            if (!safe_decrypt(&ci, &cb, g_base, g_peb)) {
-                Sleep(500); // bei Crash: 500ms warten, dann retry
-                continue;
-            }
+            ci = cod::decrypt_client_info(safe_read, nullptr, g_base, g_peb);
+            if (cod::is_heap(ci))
+                cb = cod::decrypt_client_base(safe_read, nullptr, g_base, g_peb, ci);
             last_decrypt = now;
         }
         if (!cod::is_heap(ci) || !cod::is_heap(cb)) { Sleep(10); continue; }
 
         // RefDef
-        auto rp = cod::get_refdef_ptr(dma_read, nullptr, g_base);
+        auto rp = cod::get_refdef_ptr(safe_read, nullptr, g_base);
         if (cod::is_heap(rp)) {
-            auto rd = cod::rd<cod::RefDef>(dma_read, nullptr, rp);
+            auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
             if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
         }
 
         // Camera
         snap.cam_pos = {}; snap.cam_yaw = 0;
-        auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
+        auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
         if (camBase != 0 && cod::is_heap(camBase)) {
-            auto cam = cod::rd<cod::Vec3>(dma_read, nullptr, camBase + cod::camera::pos);
+            auto cam = cod::rd<cod::Vec3>(safe_read, nullptr, camBase + cod::camera::pos);
             if (cod::plausible_pos(cam)) snap.cam_pos = cam;
-            snap.cam_yaw = cod::rd<cod::Vec2>(dma_read, nullptr, camBase + cod::camera::angles).y;
+            snap.cam_yaw = cod::rd<cod::Vec2>(safe_read, nullptr, camBase + cod::camera::angles).y;
         }
 
         // Local
-        snap.local_idx = cod::read_local_index(dma_read, nullptr, ci);
+        snap.local_idx = cod::read_local_index(safe_read, nullptr, ci);
         snap.local_team = 0;
         if (snap.local_idx >= 0 && snap.local_idx < cod::kMaxSlots) {
             auto lp = cb + (std::uint64_t)snap.local_idx * cod::player::size;
-            snap.local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
+            snap.local_team = cod::rd<std::uint8_t>(safe_read, nullptr, lp + cod::player::team);
             if (!cod::plausible_pos(snap.cam_pos)) {
-                auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
+                auto pp = cod::rd<std::uint64_t>(safe_read, nullptr, lp + cod::player::pos);
                 if (cod::is_heap(pp)) {
-                    auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
+                    auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, pp + cod::player::pos_data);
                     if (cod::plausible_pos(pos)) { pos.z += 60.0f; snap.cam_pos = pos; }
                 }
             }
         }
 
-        // Bone base (decrypt, cached mit ci/cb)
-        auto bone_base = cod::decrypt_bone_base(dma_read, nullptr, g_base, g_peb);
+        // Bone base (decrypt)
+        auto bone_base = cod::decrypt_bone_base(safe_read, nullptr, g_base, g_peb);
 
         // Name array
-        auto na_base = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::name_array::ptr);
+        auto na_base = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::name_array::ptr);
 
         // === Spieler (Scatter-Read: 2 Batches statt ~3000 einzelne Reads) ===
         snap.player_count = 0;
@@ -332,7 +331,7 @@ static void dma_thread_fn()
         if (!bones_resolved && cod::is_heap(bone_base)) {
             bool all_ok = true;
             for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
-                resolved_bones[b] = cod::get_bone_index(dma_read, nullptr, g_base, logical_bone_ids[b]);
+                resolved_bones[b] = cod::get_bone_index(safe_read, nullptr, g_base, logical_bone_ids[b]);
                 if (resolved_bones[b] == 0 && logical_bone_ids[b] != 0) all_ok = false;
             }
             if (all_ok) {
@@ -424,18 +423,18 @@ static void dma_thread_fn()
             const float max_wd = (float)zx::i_world_dist;
 
             // Loot-Array lesen (batch: gueltige Items sammeln, dann Positionen lesen)
-            const uint64_t loot_base = cod::rd<uint64_t>(dma_read, nullptr, g_base + cod::loot::ptr);
+            const uint64_t loot_base = cod::rd<uint64_t>(safe_read, nullptr, g_base + cod::loot::ptr);
             if (cod::is_heap(loot_base)) {
                 for (int li = 0; li < 4096 && world_cache_count < FrameSnap::MAX_WORLD; ++li) {
                     const uint64_t entry = loot_base + (uint64_t)li * cod::loot::size;
-                    const auto v1 = cod::rd<uint8_t>(dma_read, nullptr, entry + cod::loot::valid1);
-                    const auto v2 = cod::rd<uint8_t>(dma_read, nullptr, entry + cod::loot::valid2);
+                    const auto v1 = cod::rd<uint8_t>(safe_read, nullptr, entry + cod::loot::valid1);
+                    const auto v2 = cod::rd<uint8_t>(safe_read, nullptr, entry + cod::loot::valid2);
                     if (!v1 && !v2) continue;
-                    const auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, entry + cod::loot::pos);
+                    const auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, entry + cod::loot::pos);
                     if (!cod::plausible_pos(pos)) continue;
                     const float dist = cod::dist_m(worg, pos);
                     if (dist > max_wd) continue;
-                    const auto iid = cod::rd<uint16_t>(dma_read, nullptr, entry + 0x240);
+                    const auto iid = cod::rd<uint16_t>(safe_read, nullptr, entry + 0x240);
                     auto& w = world_cache[world_cache_count];
                     w.pos = pos; w.dist = dist; w.item_id = iid; w.type = 0;
                     if (iid >= 100)      { strncpy(w.label, "Weapon", 15); if (!zx::b_w_weapons) continue; }
@@ -453,9 +452,9 @@ static void dma_thread_fn()
             // Entities (buy stations, vehicles, contracts, traps)
             for (int ei = 0; ei < 2048 && world_cache_count < FrameSnap::MAX_WORLD; ++ei) {
                 const uint64_t e = g_base + cod::entity::predictedPlayerEntity + (uint64_t)ei * cod::entity::size;
-                const auto ev = cod::rd<uint8_t>(dma_read, nullptr, e + cod::entity::local_valid);
+                const auto ev = cod::rd<uint8_t>(safe_read, nullptr, e + cod::entity::local_valid);
                 if (!ev) continue;
-                const auto et = cod::rd<uint16_t>(dma_read, nullptr, e + cod::entity::nextState_eType);
+                const auto et = cod::rd<uint16_t>(safe_read, nullptr, e + cod::entity::nextState_eType);
                 uint8_t wt; const char* wl; bool wen;
                 switch (et) {
                     case 4:  wt = 1; wl = "Buy Station"; wen = zx::b_w_buystation; break;
@@ -465,7 +464,7 @@ static void dma_thread_fn()
                     default: continue;
                 }
                 if (!wen) continue;
-                const auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, e + cod::entity::local_pos);
+                const auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, e + cod::entity::local_pos);
                 if (!cod::plausible_pos(pos)) continue;
                 const float dist = cod::dist_m(worg, pos);
                 if (dist > max_wd) continue;
@@ -677,7 +676,7 @@ int main(int, char**)
 
     // Offset-Autoupdate
     printf("[OFFSET] Starte Autoupdater...\n");
-    if (offsetsync::fetch_and_apply(dma_read, nullptr, g_base)) {
+    if (offsetsync::fetch_and_apply(safe_read, nullptr, g_base)) {
         printf("[OFFSET] === %s ===\n", offsetsync::g_status);
     } else {
         printf("[OFFSET] === %s — verwende kompilierte Offsets ===\n", offsetsync::g_status);
