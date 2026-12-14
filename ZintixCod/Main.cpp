@@ -129,6 +129,24 @@ struct FrameSnap {
 static FrameSnap g_snap[2]{};
 static std::atomic<int> g_front{0};
 
+// --- Stale-Tracker: erkennt tote/eingefrorene Spieler ---
+struct StaleTracker {
+    cod::Vec3 last_pos{};
+    int stale_count = 0; // wie viele Zyklen die Position gleich war
+    bool is_stale() const { return stale_count > 5; }
+    void update(const cod::Vec3& pos) {
+        float dx = pos.x - last_pos.x, dy = pos.y - last_pos.y, dz = pos.z - last_pos.z;
+        if (dx*dx + dy*dy + dz*dz < 1.0f) { // weniger als 1 Unit Bewegung
+            stale_count++;
+        } else {
+            stale_count = 0;
+        }
+        last_pos = pos;
+    }
+    void reset() { stale_count = 0; last_pos = {}; }
+};
+static StaleTracker g_stale[cod::kMaxSlots]{};
+
 // --- Interpolation: smooth ESP positions between DMA frames ---
 struct LerpPlayer {
     cod::Vec3 pos{}, head_pos{};
@@ -395,6 +413,7 @@ static void dma_thread_fn()
         int total_valid = 0, filtered_team = 0, filtered_pos = 0;
         for (int i = 0; i < cod::kMaxSlots; ++i) {
             snap.players[i].valid = false;
+            if (!slots[i].valid) g_stale[i].reset(); // ungültige Slots resetten
             if (i == snap.local_idx) continue;
             if (!slots[i].valid) continue;
             total_valid++;
@@ -517,8 +536,9 @@ static void dma_thread_fn()
                 DL(pb);
             }
             if (!cod::plausible_pos(d.pos)) { dbg_bad_pos++; continue; }
-            // Dead-Filter AUS: name_array health liest 0 wegen falschem Index
-            // Server entfernt tote Spieler sowieso aus dem Stream
+            // Stale-Check: Spieler deren Position eingefroren ist = tot
+            g_stale[i].update(d.pos);
+            if (g_stale[i].is_stale()) { dbg_dead++; continue; }
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) { dbg_far++; continue; }
 
