@@ -425,29 +425,29 @@ int main(int, char**)
         printf("[OFFSET] === %s — verwende kompilierte Offsets ===\n", offsetsync::g_status);
     }
 
-    // Aim-Device: SetupAPI auto-detect
+    // Aim-Device: IMMER auto-detect beim Start (ueberschreibt Config)
     {
         char found_port[64] = {};
         int dev = aim::auto_detect_device(found_port, sizeof(found_port));
         if (dev >= 0) {
+            zx::i_aimdev = dev;
+            snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
             if (dev == 5 || dev == 2) { // Makcu Controller oder Makcu binaer
                 if (makcu::connect(found_port)) {
-                    zx::i_aimdev = dev;
                     zx::i_aimdev_state = 2;
-                    snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
-                    printf("[AIM] Verbunden: %s auf %s\n", dev == 5 ? "Makcu Controller" : "Makcu", found_port);
+                    printf("[AIM] %s verbunden auf %s\n", zx::i_aimdev_items[dev], found_port);
                 } else {
-                    printf("[AIM] %s erkannt auf %s aber connect fehlgeschlagen\n", dev == 5 ? "Makcu Controller" : "Makcu", found_port);
+                    zx::i_aimdev_state = 0;
+                    printf("[AIM] %s erkannt auf %s aber connect fehlgeschlagen\n", zx::i_aimdev_items[dev], found_port);
                 }
             } else {
-                zx::i_aimdev = dev;
                 zx::i_aimdev_state = 2;
-                snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
-                printf("[AIM] Verbunden: Device %d auf %s\n", dev, found_port);
+                printf("[AIM] %s verbunden auf %s\n", zx::i_aimdev_items[dev], found_port);
             }
         } else {
-            printf("[AIM] Kein Device erkannt — Aimbot nutzt SendInput\n");
+            zx::i_aimdev = 4; // Keins -> SendInput
             zx::i_aimdev_state = 0;
+            printf("[AIM] Kein Device erkannt — Aimbot nutzt SendInput\n");
         }
     }
 

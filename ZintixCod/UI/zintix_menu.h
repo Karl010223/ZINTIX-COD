@@ -489,11 +489,9 @@ namespace zx {
             ImGui::TableSetColumnIndex(1);
             BeginCard("##c4_1_0", T("Aim-Device", "Aim device"));
             { const char* tx[] = { T("Nicht gefunden", "Not found"), T("Verbindet…", "Connecting…"), T("Verbunden", "Connected") }; Status("Device Status", i_aimdev_state, tx[i_aimdev_state < 0 ? 0 : (i_aimdev_state > 2 ? 2 : i_aimdev_state)]); }
-            { const char* it[] = { "KMBox B+", "KMBox Net", "Makcu", "Arduino (Serial)", T("Keins", "None"), "Makcu Controller", "Auto-Detect" }; Combo("Aim Device", &i_aimdev, it, IM_ARRAYSIZE(it)); }
-            Input(T("COM-Port / IP", "COM port / IP"), s_aimdev_port, sizeof(s_aimdev_port));
-            Combo("Baudrate", &i_aimdev_baud, i_aimdev_baud_items, IM_ARRAYSIZE(i_aimdev_baud_items));
+            // Auto-Detect: zeigt nur was erkannt wurde
+            { char devinfo[128]; snprintf(devinfo, sizeof(devinfo), "%s  (%s)", i_aimdev_items[i_aimdev < 0 ? 4 : (i_aimdev > 6 ? 4 : i_aimdev)], s_aimdev_port[0] ? s_aimdev_port : "-"); ImGui::TextDisabled("%s", devinfo); }
             if (i_aimdev == 5) Slider<float>("Stick Strength", &f_makcu_strength, 0.3f, 3.0f, "%.1f");
-            if (Button(T("Device verbinden", "Connect device"))) { /* TODO: Aktion */ }
             EndCard();
             BeginCard("##c4_1_1", T("Spiel-Auflösung", "Game resolution"));
             Combo(T("Auflösung", "Resolution"), &i_game_res, i_game_res_items, IM_ARRAYSIZE(i_game_res_items));
