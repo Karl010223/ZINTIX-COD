@@ -259,11 +259,6 @@ static void dma_thread_fn()
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
 
-            // health: wenn name_array gelesen und health <= 0 → tot, nicht anzeigen
-            // d.health ist 0 wenn nicht gelesen (default) → zeig trotzdem an
-            bool health_read = (d.health != 0); // 0 = nicht gelesen ODER exakt 0
-            if (health_read && d.health < 0) continue; // tot (negative = invalid)
-
             pl.valid = true;
             pl.team = slots[i].team;
             pl.pos = d.pos;
@@ -320,7 +315,9 @@ static void do_aimbot(const FrameSnap& snap)
 
     const float cx = (float)esp::g_overlay_w * 0.5f;
     const float cy = (float)esp::g_overlay_h * 0.5f;
-    const float fov_px = (float)zx::i_aim_fov / 360.0f * (float)esp::g_overlay_w;
+    // FOV korrekt: aim_fov relativ zum Spiel-FOV
+    const float screen_fov = (snap.refdef.fov.x > 0.01f) ? atanf(snap.refdef.fov.x) * 2.0f * 57.2957795f : 90.0f;
+    const float fov_px = ((float)zx::i_aim_fov / screen_fov) * ((float)esp::g_overlay_w * 0.5f);
 
     // Bone-Index: 5=head, 4=neck, 3=chest, 0=pelvis
     int bone_snap_idx = 5; // head default
@@ -555,7 +552,8 @@ int main(int, char**)
 
             // FOV circle
             if (zx::b_draw_fov && zx::b_aimbot) {
-                float r = (float)zx::i_aim_fov / 360.0f * (float)g_screen_w;
+                const float sfov = (snap.refdef.fov.x > 0.01f) ? atanf(snap.refdef.fov.x) * 2.0f * 57.2957795f : 90.0f;
+                float r = ((float)zx::i_aim_fov / sfov) * ((float)g_screen_w * 0.5f);
                 dl->AddCircle(ImVec2(scx, scy), r, IM_COL32(255, 255, 255, 50), 64);
             }
 

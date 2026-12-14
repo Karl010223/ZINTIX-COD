@@ -343,7 +343,10 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
         } else {
             // 3. Signatur OK — Offsets anwenden
             njson profile;
-            try { profile = njson::parse(resp.body); } catch (...) { goto do_dump; }
+            bool parse_ok = false;
+            try { profile = njson::parse(resp.body); parse_ok = true; } catch (...) {}
+            if (!parse_ok) { /* weiter zum dump */ }
+            else
             if (apply_offsets(profile)) {
                 cod::globals::timestamp = pe.timestamp;
                 g_applied = true;

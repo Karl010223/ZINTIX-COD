@@ -566,7 +566,8 @@ inline void render_world(const EspState& s, ImDrawList* dl)
 		const auto pos = cod::rd<cod::Vec3>(s.fn, s.ctx, entry + cod::loot::pos);
 		if (!cod::plausible_pos(pos)) continue;
 
-		const float dist = cod::dist_m(s.camera, pos);
+		const cod::Vec3& worg = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+		const float dist = cod::dist_m(worg, pos);
 		if (dist > max_dist) continue;
 
 		Vec2i screen{};
@@ -652,7 +653,8 @@ inline void render_entities(const EspState& s, ImDrawList* dl)
 		const auto pos = cod::rd<cod::Vec3>(s.fn, s.ctx, e + cod::entity::local_pos);
 		if (!cod::plausible_pos(pos)) continue;
 
-		const float dist = cod::dist_m(s.camera, pos);
+		const cod::Vec3& worg = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+		const float dist = cod::dist_m(worg, pos);
 		if (dist > max_dist) continue;
 
 		Vec2i screen{};
@@ -693,7 +695,6 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 	int drawn = 0;
 	int active_count = 0;
-	int w2s_ok = 0, w2s_fail = 0;
 
 	const cod::Vec3& origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
 
@@ -714,8 +715,7 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		Vec2i screen_feet{}, screen_head{};
 		bool feet_ok = w2s_cam(s.refdef, origin, cp.pos, screen_feet);
 		bool head_ok = w2s_cam(s.refdef, origin, head_pos, screen_head);
-		if (!feet_ok || !head_ok) { ++w2s_fail; continue; }
-		++w2s_ok;
+		if (!feet_ok || !head_ok) continue;
 
 		// Box-Hoehe: abs()
 		float box_h = screen_feet.y - screen_head.y;
