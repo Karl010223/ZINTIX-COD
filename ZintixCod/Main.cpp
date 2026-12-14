@@ -788,10 +788,14 @@ int main(int, char**)
     L("[STEP] DMA OK");
     zx::i_dma_state = 2;
 
-    // Autoupdate + Offset-Sync DEAKTIVIERT (Crash-Quelle)
-    // offsetsync::check_exe_update(zx::ZINTIX_VERSION);
-    // offsetsync::fetch_and_apply(safe_read, nullptr, g_base);
-    L("[STEP] autoupdate/offsets SKIP (deaktiviert)");
+    L("[STEP] check_exe_update...");
+    offsetsync::check_exe_update(zx::ZINTIX_VERSION);
+    L("[STEP] fetch_and_apply offsets + SelfDump...");
+    if (offsetsync::fetch_and_apply(safe_read, nullptr, g_base)) {
+        L("[OFFSET] Server-Offsets geladen");
+    } else {
+        L("[OFFSET] Kompilierte Offsets + SelfDump im Hintergrund");
+    }
 
     L("[STEP] aim device auto-detect...");
     {

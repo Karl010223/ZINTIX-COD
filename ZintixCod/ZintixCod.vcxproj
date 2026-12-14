@@ -32,7 +32,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
-      <AdditionalDependencies>d3d11.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3d11.lib;dwmapi.lib;Cabinet.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
@@ -63,6 +63,9 @@
     <ClInclude Include="Config\CloudConfig.h" />
     <ClInclude Include="Dumper\PatternScan.h" />
     <ClInclude Include="Dumper\OffsetDumper.h" />
+    <ClInclude Include="Dumper\SelfDump.h" />
+    <ClInclude Include="Dumper\Sha256.h" />
+    <ClCompile Include="Dumper\SelfDump.cpp" />
     <ClCompile Include="Dumper\DumperMain.cpp">
       <ExcludedFromBuild>true</ExcludedFromBuild>
     </ClCompile>

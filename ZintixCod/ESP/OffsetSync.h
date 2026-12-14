@@ -6,6 +6,8 @@
 #include "../SDK/CodSDK.h"
 #include "../Dumper/PatternScan.h"
 #include "../Dumper/OffsetDumper.h"
+#include "../Dumper/SelfDump.h"
+#include <fstream>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
 
@@ -476,65 +478,68 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
         return true;
     }
 
-    // 5. Kein Profil und kein Consensus — selber dumpen
-    // DEAKTIVIERT bis Vyper-Dumper integriert ist (aktueller Pattern-Scanner crasht)
-    // Stattdessen: kompilierte Offsets verwenden und weiterlaufen
-#if 0 // DUMPER_ENABLED — aktivieren sobald Vyper-Code eingebaut ist
-    printf("[OFFSET] Starte Autodump...\n");
-    dumper::DumpResult dump = dumper::dump_offsets(fn, ctx, base);
-    int found = 0;
-    for (auto& g : dump.globals) if (g.found) found++;
-    if (found == 0) {
-        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Dump fehlgeschlagen — verwende kompilierte Offsets", pe.timestamp);
-        printf("[OFFSET] Autodump hat keine Offsets gefunden.\n");
-        return false;
-    }
-
-    std::string profile_json = dump_to_profile_json(dump);
-
-    if (g_upload_token[0] != '\0') {
-        printf("[OFFSET] Upload...\n");
-        if (http_put(url, g_upload_token, profile_json))
-            printf("[OFFSET] Upload OK\n");
-        else
-            printf("[OFFSET] Upload fehlgeschlagen\n");
-    }
-
+    // 5. Kein Profil und kein Consensus — SelfDump: Spielmodul abziehen
+    //    und an den Server schicken (der erzeugt daraus die Offsets)
+    printf("[OFFSET] Starte SelfDump (Hintergrund)...\n");
     {
-        char hwid[128] = {};
-        DWORD vol_serial = 0;
-        GetVolumeInformationA("C:\\", nullptr, 0, &vol_serial, nullptr, nullptr, nullptr, 0);
-        char comp[MAX_COMPUTERNAME_LENGTH + 1] = {};
-        DWORD comp_sz = sizeof(comp);
-        GetComputerNameA(comp, &comp_sz);
-        snprintf(hwid, sizeof(hwid), "%08X-%s", vol_serial, comp);
-        njson oj;
-        for (auto& g : dump.globals) {
-            if (g.found) {
-                char hex[32]; snprintf(hex, sizeof(hex), "0x%llX", (unsigned long long)g.value);
-                oj[g.name] = hex;
+        // SelfDump-ReadFn Adapter: von cod::ReadFn auf SelfDump::ReadFn
+        static cod::ReadFn s_fn = fn;
+        static void* s_ctx = ctx;
+        SelfDump::ReadFn leser = [](uint64_t addr, void* buf, size_t size) -> bool {
+            return s_fn(s_ctx, addr, buf, size);
+        };
+
+        char dump_file[MAX_PATH];
+        snprintf(dump_file, sizeof(dump_file), "zintix_dump_%08X.vydump", pe.timestamp);
+
+        static std::atomic<bool> cancel{false};
+        SelfDump::Options opt; // Defaults: 3 passes, 4s delay, 4MB chunks, 32MB blocks
+
+        auto log_fn = [](const std::string& line) {
+            printf("[DUMP] %s\n", line.c_str());
+        };
+
+        // Dump im Hintergrund starten (blockiert ~60s, nicht im Render-Thread)
+        static uint32_t s_stamp = pe.timestamp;
+        static char s_dump_file[MAX_PATH];
+        strncpy_s(s_dump_file, dump_file, sizeof(s_dump_file) - 1);
+
+        std::thread([=]() {
+            SelfDump::Result r = SelfDump::CreateDump(
+                base, s_stamp, s_dump_file, leser, opt, &cancel, log_fn);
+
+            if (!r.ok) {
+                printf("[DUMP] Fehlgeschlagen: %s\n", r.error.c_str());
+                return;
             }
-        }
-        consensus_submit(pe.timestamp, oj.dump(), hwid);
+            printf("[DUMP] Fertig: %llu MB, %d leere Seiten von %d, SHA %s\n",
+                (unsigned long long)(r.compressedSize >> 20),
+                r.zeroPagesFinal, r.totalPages, r.sha256.substr(0, 12).c_str());
+
+            // Upload an Server (R2 bucket via Worker)
+            if (g_upload_token[0] != '\0') {
+                // Datei lesen und hochladen
+                std::ifstream f(s_dump_file, std::ios::binary);
+                if (f.is_open()) {
+                    std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    f.close();
+                    char up_url[1024];
+                    char stamp_hex[32];
+                    to_hex(s_stamp, stamp_hex, sizeof(stamp_hex));
+                    snprintf(up_url, sizeof(up_url), "%s/dump/%s/%s", g_profil_url, stamp_hex, g_launcher);
+                    printf("[DUMP] Upload %llu MB an %s...\n", (unsigned long long)(data.size() >> 20), up_url);
+                    if (http_put(up_url, g_upload_token, data))
+                        printf("[DUMP] Upload OK\n");
+                    else
+                        printf("[DUMP] Upload fehlgeschlagen\n");
+                }
+            }
+        }).detach();
     }
 
-    // 7. Lokal anwenden (ohne Signaturpruefung — eigener Dump)
-    njson profile;
-    try { profile = njson::parse(profile_json); } catch (...) { return false; }
-    if (apply_offsets(profile)) {
-        cod::globals::timestamp = pe.timestamp;
-        g_applied = true;
-        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Autodump (%d Offsets)", pe.timestamp, found);
-        printf("[OFFSET] %s\n", g_status);
-        return true;
-    }
-    return false;
-#endif // DUMPER_ENABLED
-
-    // Dumper deaktiviert — kompilierte Offsets verwenden
-    snprintf(g_status, sizeof(g_status), "Build 0x%08X — kompilierte Offsets (kein Dumper)", pe.timestamp);
+    // Kompilierte Offsets verwenden während der Dump im Hintergrund läuft
+    snprintf(g_status, sizeof(g_status), "Build 0x%08X — kompilierte Offsets + Dump laeuft", pe.timestamp);
     printf("[OFFSET] %s\n", g_status);
-    printf("[OFFSET] Dumper deaktiviert — warte auf Vyper-Code\n");
     return false;
 }
 
