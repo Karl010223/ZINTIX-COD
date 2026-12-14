@@ -368,12 +368,16 @@ static void dma_thread_fn()
         struct SlotData { uint8_t valid; uint8_t team; uint64_t pos_ptr; };
         SlotData slots[cod::kMaxSlots] = {};
 
-        // team (0x88C) und pos-Zeiger (0x8B0) liegen 0x24 auseinander — ein Block
-        // statt zwei Eintraegen. valid (0x10B5) liegt woanders, bleibt separat.
-        // name_idx faellt weg: Namen sind ohne korrekten Offset ohnehin leer.
-        static_assert(cod::player::team < cod::player::pos, "team vor pos erwartet");
-        constexpr size_t kTeamPosLen = (size_t)(cod::player::pos - cod::player::team) + 8;
-        uint8_t teampos[cod::kMaxSlots][kTeamPosLen] = {};
+        // team und pos-Zeiger liegen dicht beieinander (0x88C / 0x8B0): als ein
+        // Block lesen statt als zwei Eintraege halbiert die Scatter-Eintraege.
+        // Die Offsets sind zur Laufzeit aenderbar (Autoupdate), daher kein constexpr.
+        constexpr size_t kTeamPosCap = 256;
+        const size_t teampos_len = (cod::player::pos > cod::player::team &&
+                                    cod::player::pos - cod::player::team + 8 <= kTeamPosCap)
+                                 ? (size_t)(cod::player::pos - cod::player::team) + 8 : 0;
+        const size_t pos_in_block = teampos_len ? (size_t)(cod::player::pos - cod::player::team) : 0;
+        static uint8_t teampos[cod::kMaxSlots][kTeamPosCap];
+        memset(teampos, 0, sizeof(teampos));
 
         auto scatter1 = safe_scatter_init();
         if (scatter1) {
@@ -381,13 +385,20 @@ static void dma_thread_fn()
                 if (i == snap.local_idx) continue;
                 auto pa = cb + (std::uint64_t)i * cod::player::size;
                 safe_scatter_prep(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid);
-                safe_scatter_prep(scatter1, pa + cod::player::team, (DWORD)kTeamPosLen, (PBYTE)teampos[i]);
+                if (teampos_len) {
+                    safe_scatter_prep(scatter1, pa + cod::player::team, (DWORD)teampos_len, (PBYTE)teampos[i]);
+                } else { // Offsets passen nicht zusammen: getrennt lesen
+                    safe_scatter_prep(scatter1, pa + cod::player::team, 1, (PBYTE)&slots[i].team);
+                    safe_scatter_prep(scatter1, pa + cod::player::pos, 8, (PBYTE)&slots[i].pos_ptr);
+                }
             }
             safe_scatter_execute(scatter1);
             safe_scatter_close(scatter1);
-            for (int i = 0; i < cod::kMaxSlots; ++i) {
-                slots[i].team = teampos[i][0];
-                memcpy(&slots[i].pos_ptr, &teampos[i][cod::player::pos - cod::player::team], 8);
+            if (teampos_len) {
+                for (int i = 0; i < cod::kMaxSlots; ++i) {
+                    slots[i].team = teampos[i][0];
+                    memcpy(&slots[i].pos_ptr, &teampos[i][pos_in_block], 8);
+                }
             }
         }
 
@@ -1020,40 +1031,16 @@ int main(int, char**)
                         esp::draw_text_outline(dl, sf.x + 5, sf.y + 7, esp::col4(zx::b_esp_name_col), pl.name);
                 }
 
-                // --- Full-body Skeleton (deaktiviert: Bone-Index-Verschlüsselung nicht geknackt) ---
-                if (false && zx::b_esp_skel && pl.has_bones) {
-                    ImU32 skel_col = apply_alpha(esp::col4(zx::b_esp_skel_col), da);
-                    ImU32 skel_bg = apply_alpha(IM_COL32(0, 0, 0, 120), da);
-                    // Bone links: spine + arms + legs
-                    static const int links[][2] = {
-                        {0,1},{1,2},{2,3},{3,4},{4,5},{5,6}, // spine
-                        {4,7},{7,8},{8,9},     // left arm (neck→shoulder→elbow→wrist)
-                        {4,10},{10,11},{11,12}, // right arm
-                        {0,13},{13,14},{14,15}, // left leg (pelvis→hip→knee→ankle)
-                        {0,16},{16,17},{17,18}, // right leg
-                    };
-                    for (auto& lk : links) {
-                        esp::Vec2i sa{}, sb{};
-                        if (esp::w2s_cam(snap.refdef, org, lp.bones[lk[0]], sa) &&
-                            esp::w2s_cam(snap.refdef, org, lp.bones[lk[1]], sb)) {
-                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), skel_bg, zx::f_skel_thick + 1.2f);
-                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), skel_col, zx::f_skel_thick);
-                        }
-                    }
-                    // Head circle
-                    if (zx::b_esp_head_dot) {
-                        esp::Vec2i hd{}, nk{};
-                        if (esp::w2s_cam(snap.refdef, org, lp.bones[5], hd)) {
-                            float r = 5.0f;
-                            if (esp::w2s_cam(snap.refdef, org, lp.bones[4], nk)) {
-                                float dx = hd.x - nk.x, dy = hd.y - nk.y;
-                                r = sqrtf(dx*dx + dy*dy) * 0.7f;
-                                if (r < 3.0f) r = 3.0f; if (r > 14.0f) r = 14.0f;
-                            }
-                            dl->AddCircle(ImVec2(hd.x, hd.y), r, skel_bg, 16, zx::f_skel_thick + 1.2f);
-                            dl->AddCircle(ImVec2(hd.x, hd.y), r, skel_col, 16, zx::f_skel_thick);
-                        }
-                    }
+                // Skeleton entfaellt: die Bone-Matrix-Indices sind verschluesselt
+                // und ohne den entschluesselten Index kommen nur Muellpositionen
+                // heraus. Stattdessen ein Kopfkreis aus der Boxhoehe — der sitzt
+                // richtig, weil er nur aus Kopf- und Fusspunkt abgeleitet wird.
+                if (zx::b_esp_head_dot && bh >= 12.0f) {
+                    const float hr = bh * 0.085f;
+                    const ImVec2 hc(box_cx, sh.y + hr);
+                    ImU32 hcol = apply_alpha(esp::col4(zx::b_esp_skel_col), da);
+                    dl->AddCircle(hc, hr, apply_alpha(IM_COL32(0, 0, 0, 120), da), 16, zx::f_skel_thick + 1.2f);
+                    dl->AddCircle(hc, hr, hcol, 16, zx::f_skel_thick);
                 }
             }
 
