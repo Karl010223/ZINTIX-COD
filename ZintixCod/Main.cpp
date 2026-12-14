@@ -466,7 +466,8 @@ static void dma_thread_fn()
                 DL(pb);
             }
             if (!cod::plausible_pos(d.pos)) { dbg_bad_pos++; continue; }
-            if (d.health_read && d.health <= 0) { dbg_dead++; continue; }
+            // Dead-Filter AUS: name_array health liest 0 wegen falschem Index
+            // Server entfernt tote Spieler sowieso aus dem Stream
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) { dbg_far++; continue; }
 
