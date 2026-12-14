@@ -659,7 +659,7 @@ int main(int, char**)
     SetUnhandledExceptionFilter(CrashHandler);
     signal(SIGABRT, AbortHandler);
     std::set_terminate(TerminateHandler);
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTHOOK); // keine CRT-MessageBox
+    _set_abort_behavior(0, _WRITE_ABORT_MSG); // keine CRT-MessageBox
     AllocConsole();
     FILE* f = nullptr; freopen_s(&f, "CONOUT$", "w", stdout);
     printf("=== ZINTIX COD ===\n");
