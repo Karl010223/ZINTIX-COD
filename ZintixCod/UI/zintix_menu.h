@@ -688,8 +688,9 @@ namespace zx {
             BeginCard("##c5_0_0", "Profile");
             Combo("Profil", &i_profile, i_profile_items, IM_ARRAYSIZE(i_profile_items));
             Input(T("Config-Name", "Config name"), s_cfgname, sizeof(s_cfgname));
+            inline static bool g_save_local_pending = false;
             if (Button(T("Lokal speichern", "Save local"), 1)) {
-                config::save_all();
+                g_save_local_pending = true; // wird in Main.cpp ausgefuehrt
             }
             EndCard();
             BeginCard("##c5_0_1", T("Cloud-Configs", "Cloud configs"));

@@ -671,7 +671,8 @@ int main(int, char**)
 
         ImGui::End();
         if (g_menu) zx::Render();
-        cloudcfg::tick(); // Cloud-Config Share/Load verarbeiten
+        cloudcfg::tick();
+        if (zx::g_save_local_pending) { config::save_all(); zx::g_save_local_pending = false; }
         ImGui::Render();
         float clr[4] = {0,0,0,0};
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
