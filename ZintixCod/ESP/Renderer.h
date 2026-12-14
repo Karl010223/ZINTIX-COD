@@ -265,15 +265,14 @@ inline void draw_fov_circle(ImDrawList* dl, const cod::RefDef& ref)
 
 inline void draw_radar_bg(ImDrawList* dl, float rx, float ry, float rr)
 {
-	dl->AddCircleFilled(ImVec2(rx, ry), rr, IM_COL32(10, 20, 35, 200));
-	dl->AddCircle(ImVec2(rx, ry), rr, IM_COL32(47, 155, 255, 100), 64, 1.0f);
-	// ringe
-	dl->AddCircle(ImVec2(rx, ry), rr * 0.5f, IM_COL32(255, 255, 255, 15), 48, 0.5f);
-	// kreuz
-	dl->AddLine(ImVec2(rx - rr, ry), ImVec2(rx + rr, ry), IM_COL32(255, 255, 255, 25));
-	dl->AddLine(ImVec2(rx, ry - rr), ImVec2(rx, ry + rr), IM_COL32(255, 255, 255, 25));
-	// eigener punkt
-	dl->AddCircleFilled(ImVec2(rx, ry), 3.0f, IM_COL32(47, 155, 255, 255));
+	// Viereckig + transparent (fuer Overlay auf Game-Minimap)
+	dl->AddRectFilled(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(5, 10, 20, 80), 4.0f);
+	dl->AddRect(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(47, 155, 255, 50), 4.0f, 0, 1.0f);
+	// Fadenkreuz
+	dl->AddLine(ImVec2(rx - rr, ry), ImVec2(rx + rr, ry), IM_COL32(255, 255, 255, 15));
+	dl->AddLine(ImVec2(rx, ry - rr), ImVec2(rx, ry + rr), IM_COL32(255, 255, 255, 15));
+	// Eigener Punkt
+	dl->AddCircleFilled(ImVec2(rx, ry), 2.5f, IM_COL32(47, 155, 255, 200));
 }
 
 inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
@@ -287,11 +286,10 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 	float rx = dx * cos_y - dy * sin_y;
 	float ry = dx * sin_y + dy * cos_y;
 	rx /= zoom; ry /= zoom;
-	const float d = std::sqrt(rx * rx + ry * ry);
-	if (d > radar_r - 4.0f) {
-		const float s = (radar_r - 4.0f) / d;
-		rx *= s; ry *= s;
-	}
+	// Clamp auf Quadrat statt Kreis
+	const float lim = radar_r - 4.0f;
+	if (rx > lim) rx = lim; if (rx < -lim) rx = -lim;
+	if (ry > lim) ry = lim; if (ry < -lim) ry = -lim;
 	dl->AddCircleFilled(ImVec2(radar_x + rx, radar_y + ry), vis ? 4.0f : 3.0f, col);
 }
 
