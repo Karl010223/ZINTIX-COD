@@ -11,6 +11,8 @@
 #include <string>
 #include <thread>
 #include <atomic>
+#include <csignal>
+#include <cstdlib>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -27,6 +29,17 @@ static LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
         (unsigned long long)ep->ExceptionRecord->ExceptionAddress);
     MessageBoxA(nullptr, msg, "ZINTIX Crash", MB_OK | MB_ICONERROR | MB_TOPMOST);
     return EXCEPTION_EXECUTE_HANDLER;
+}
+// Fängt abort()/terminate() ab — VMMDLL kann intern abort() aufrufen
+static void AbortHandler(int) {
+    MessageBoxA(nullptr, "ZINTIX: abort() wurde aufgerufen.\nVermutlich VMMDLL/LeechCore Fehler.\n\nBitte melde das im Support.",
+        "ZINTIX Crash (abort)", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    _exit(1);
+}
+static void TerminateHandler() {
+    MessageBoxA(nullptr, "ZINTIX: terminate() wurde aufgerufen.\n\nBitte melde das im Support.",
+        "ZINTIX Crash (terminate)", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    _exit(1);
 }
 
 #include "imgui.h"
@@ -222,9 +235,24 @@ static void __declspec(noinline) safe_scatter_prep(VMMDLL_SCATTER_HANDLE h, uint
     }
 }
 
+// Innere DMA-Loop: in separater Funktion wegen SEH + C++ Einschränkung
+static void dma_loop_inner();
+
 static void dma_thread_fn()
 {
     printf("[DMA-Thread] Gestartet\n");
+    // Top-level SEH um den gesamten Thread — fängt alles was safe_read/safe_scatter nicht abfängt
+    __try {
+        dma_loop_inner();
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA-Thread] FATALER CRASH im DMA-Thread (0x%08X) — Thread beendet\n", GetExceptionCode());
+        MessageBoxA(nullptr, "DMA-Thread ist abgestuerzt.\nDas Overlay bleibt offen, aber ESP ist deaktiviert.\n\nBitte melde das im Support.",
+            "ZINTIX DMA Crash", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    }
+}
+
+static void dma_loop_inner()
+{
     std::uint64_t ci = 0, cb = 0;
     DWORD last_decrypt = 0;
 
@@ -629,6 +657,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 int main(int, char**)
 {
     SetUnhandledExceptionFilter(CrashHandler);
+    signal(SIGABRT, AbortHandler);
+    std::set_terminate(TerminateHandler);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTHOOK); // keine CRT-MessageBox
     AllocConsole();
     FILE* f = nullptr; freopen_s(&f, "CONOUT$", "w", stdout);
     printf("=== ZINTIX COD ===\n");
