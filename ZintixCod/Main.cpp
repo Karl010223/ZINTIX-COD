@@ -29,6 +29,7 @@
 #include "ESP/OffsetSync.h"
 #include "Input/MakcuSimple.h"
 #include "ESP/AimDevice.h"
+#include "Config/ConfigIO.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -391,6 +392,7 @@ int main(int, char**)
     AllocConsole();
     FILE* f = nullptr; freopen_s(&f, "CONOUT$", "w", stdout);
     printf("=== ZINTIX COD ===\n");
+    config::load_all();
     zx::i_dma_state = 0; zx::i_aimdev_state = 0;
 
     g_screen_w = GetSystemMetrics(SM_CXSCREEN);
@@ -597,6 +599,7 @@ int main(int, char**)
     }
 
 done:
+    config::save_all();
     g_running = false;
     if (dma_thr.joinable()) dma_thr.join();
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();

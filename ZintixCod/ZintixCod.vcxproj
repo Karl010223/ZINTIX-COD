@@ -57,6 +57,8 @@
     <ClInclude Include="ESP\AimDevice.h" />
     <ClInclude Include="ESP\WebRadar.h" />
     <ClInclude Include="ESP\ConfigSync.h" />
+    <ClInclude Include="Config\ConfigFile.h" />
+    <ClInclude Include="Config\ConfigIO.h" />
     <ClInclude Include="Dumper\PatternScan.h" />
     <ClInclude Include="Dumper\OffsetDumper.h" />
     <ClCompile Include="Dumper\DumperMain.cpp">
