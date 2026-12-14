@@ -124,61 +124,89 @@ struct FrameSnap {
     float cam_yaw;
     int local_idx, local_team;
     bool valid;
+    // Generation: hochgezählt pro DMA-Zyklus, damit der Render-Thread
+    // erkennt wann wirklich neue Daten da sind (für Velocity-Prediction)
+    uint32_t gen;
+    DWORD stamp;      // GetTickCount beim Schreiben dieses Snaps
 };
 
 static FrameSnap g_snap[2]{};
 static std::atomic<int> g_front{0};
 
-// --- Stale-Tracker: erkennt tote/eingefrorene Spieler ---
+// --- Stale-Tracker: erkennt eingefrorene Slots (tot / nicht mehr gestreamt) ---
+// Zeitbasiert, nicht zyklusbasiert: bei schnellem DMA waeren 5 Zyklen unter
+// einer Sekunde — ein Camper wuerde verschwinden. 6 Sekunden Stillstand
+// nimmt Leichen raus und laesst jemanden, der eine Ecke haelt, stehen.
 struct StaleTracker {
     cod::Vec3 last_pos{};
-    int stale_count = 0; // wie viele Zyklen die Position gleich war
-    bool is_stale() const { return stale_count > 5; }
+    DWORD moved_at = 0;     // wann sich die Position zuletzt geaendert hat
+    bool seen = false;
+    static constexpr DWORD kStaleMs = 6000;
+    bool is_stale() const { return seen && (GetTickCount() - moved_at) > kStaleMs; }
     void update(const cod::Vec3& pos) {
-        float dx = pos.x - last_pos.x, dy = pos.y - last_pos.y, dz = pos.z - last_pos.z;
-        if (dx*dx + dy*dy + dz*dz < 1.0f) { // weniger als 1 Unit Bewegung
-            stale_count++;
-        } else {
-            stale_count = 0;
-        }
+        const float dx = pos.x - last_pos.x, dy = pos.y - last_pos.y, dz = pos.z - last_pos.z;
+        if (!seen || dx*dx + dy*dy + dz*dz > 1.0f) moved_at = GetTickCount();
         last_pos = pos;
+        seen = true;
     }
-    void reset() { stale_count = 0; last_pos = {}; }
+    void reset() { seen = false; moved_at = 0; last_pos = {}; }
 };
 static StaleTracker g_stale[cod::kMaxSlots]{};
 
 // --- Velocity Prediction: extrapoliert Position zwischen DMA-Updates ---
+// WICHTIG: Geschwindigkeit nur bei NEUEM DMA-Snapshot (gen-Wechsel) berechnen.
+// Der Render-Thread laeuft ~500 FPS, der DMA-Thread vielleicht 5 — wer jeden
+// Render-Frame als Messpunkt nimmt, bekommt entweder 0 oder absurde Werte.
 struct PredictPlayer {
-    cod::Vec3 pos{}, vel{}; // letzte DMA-Position + geschätzte Geschwindigkeit
+    cod::Vec3 dma_pos{};      // Position aus dem letzten DMA-Snapshot
+    cod::Vec3 vel{};          // Units pro Sekunde
     cod::Vec3 render_pos{}, render_head{};
-    DWORD last_update = 0;
+    DWORD dma_stamp = 0;      // wann dieser DMA-Snapshot geschrieben wurde
+    uint32_t seen_gen = 0;    // welche Generation wir zuletzt verarbeitet haben
     bool active = false;
 };
 static PredictPlayer g_pred[cod::kMaxSlots]{};
 
 static void update_predictions(const FrameSnap& snap) {
-    DWORD now = GetTickCount();
+    const DWORD now = GetTickCount();
     for (int i = 0; i < cod::kMaxSlots; ++i) {
         const auto& pl = snap.players[i];
         auto& pr = g_pred[i];
-        if (!pl.valid) { pr.active = false; continue; }
+        if (!pl.valid) { pr.active = false; pr.seen_gen = 0; continue; }
+
         if (!pr.active) {
-            pr.pos = pl.pos; pr.vel = {}; pr.last_update = now; pr.active = true;
-        } else if (pr.last_update != 0) {
-            float dt_dma = (float)(now - pr.last_update) / 1000.0f;
-            if (dt_dma > 0.01f && dt_dma < 5.0f) {
-                // Geschwindigkeit aus Positionsänderung
-                pr.vel.x = (pl.pos.x - pr.pos.x) / dt_dma;
-                pr.vel.y = (pl.pos.y - pr.pos.y) / dt_dma;
-                pr.vel.z = (pl.pos.z - pr.pos.z) / dt_dma;
+            // Erstes Mal gesehen: Position uebernehmen, noch keine Geschwindigkeit
+            pr.dma_pos = pl.pos; pr.vel = {};
+            pr.dma_stamp = snap.stamp; pr.seen_gen = snap.gen; pr.active = true;
+        } else if (snap.gen != pr.seen_gen) {
+            // Neuer DMA-Snapshot: jetzt (und NUR jetzt) Geschwindigkeit messen
+            const float dt = (float)(snap.stamp - pr.dma_stamp) / 1000.0f;
+            if (dt > 0.005f && dt < 1.0f) {
+                cod::Vec3 v = { (pl.pos.x - pr.dma_pos.x) / dt,
+                                (pl.pos.y - pr.dma_pos.y) / dt,
+                                (pl.pos.z - pr.dma_pos.z) / dt };
+                // Teleport/Respawn abfangen: >1200 u/s ist kein Laufen
+                const float sp2 = v.x*v.x + v.y*v.y + v.z*v.z;
+                if (sp2 > 1200.0f*1200.0f) v = {};
+                // Leicht glaetten, damit ein Ausreisser nicht die Box wegschiesst
+                pr.vel.x = pr.vel.x * 0.4f + v.x * 0.6f;
+                pr.vel.y = pr.vel.y * 0.4f + v.y * 0.6f;
+                pr.vel.z = pr.vel.z * 0.4f + v.z * 0.6f;
+            } else {
+                pr.vel = {};
             }
-            pr.pos = pl.pos;
-            pr.last_update = now;
+            pr.dma_pos = pl.pos;
+            pr.dma_stamp = snap.stamp;
+            pr.seen_gen = snap.gen;
         }
-        // Extrapoliere: aktuelle Position + Geschwindigkeit * Zeit seit letztem DMA
-        float dt = (float)(now - pr.last_update) / 1000.0f;
-        if (dt > 2.0f) dt = 0; // zu alt, nicht extrapolieren
-        pr.render_pos = { pr.pos.x + pr.vel.x * dt, pr.pos.y + pr.vel.y * dt, pr.pos.z + pr.vel.z * dt };
+
+        // Jeden Render-Frame: vom letzten DMA-Stand aus vorwaerts rechnen
+        float ahead = (float)(now - pr.dma_stamp) / 1000.0f;
+        if (ahead < 0.0f) ahead = 0.0f;
+        if (ahead > 0.4f) ahead = 0.4f; // nie weiter als 400ms raten
+        pr.render_pos = { pr.dma_pos.x + pr.vel.x * ahead,
+                          pr.dma_pos.y + pr.vel.y * ahead,
+                          pr.dma_pos.z + pr.vel.z * ahead };
         pr.render_head = { pr.render_pos.x, pr.render_pos.y, pr.render_pos.z + 70.0f };
     }
 }
@@ -266,15 +294,16 @@ static void dma_thread_fn()
     fopen_s(&g_dlog, "zintix_dma.log", "w");
     DL("[DMA] loop start");
     DL("[DMA] declaring vars...");
-    // name_index Probe: hier deklarieren damit Scatter1 drauf zugreifen kann
-    static bool name_idx_probed = false;
-    static uintptr_t name_idx_offset = cod::player::name_index;
     std::uint64_t ci = 0, cb = 0;
     DWORD last_decrypt = 0;
     int cycle = 0;
+    uint32_t g_dma_gen = 0;
+    DWORD cycle_ms_sum = 0, last_perf_log = GetTickCount();
+    int cycle_ms_n = 0;
     DL("[DMA] entering while loop...");
 
     while (g_running) {
+        const DWORD cycle_start = GetTickCount();
         if (cycle < 5) {
             char buf[64]; snprintf(buf, sizeof(buf), "[DMA] cycle %d start", cycle);
             DL(buf);
@@ -327,19 +356,24 @@ static void dma_thread_fn()
             }
         }
 
-        // Bone base (decrypt)
-        auto bone_base = cod::decrypt_bone_base(safe_read, nullptr, g_base, g_peb);
-
-        if (cycle < 5) DL("[DMA]  bone+name...");
-        auto na_base = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::name_array::ptr);
+        // bone_base und name_array werden nicht mehr gelesen: Bone-Indices sind
+        // verschluesselt (ungeknackt) und der name_index-Offset stimmt nicht.
+        // Beides pro Zyklus zu lesen hat nur DMA-Zeit gekostet.
 
         if (cycle < 5) DL("[DMA]  scatter1...");
         // === Spieler (Scatter-Read: 2 Batches statt ~3000 einzelne Reads) ===
         snap.player_count = 0;
 
         // --- Phase 1: valid + team + pos_ptr fuer alle Slots in einem Scatter ---
-        struct SlotData { uint8_t valid; uint8_t team; uint64_t pos_ptr; int32_t name_idx; };
+        struct SlotData { uint8_t valid; uint8_t team; uint64_t pos_ptr; };
         SlotData slots[cod::kMaxSlots] = {};
+
+        // team (0x88C) und pos-Zeiger (0x8B0) liegen 0x24 auseinander — ein Block
+        // statt zwei Eintraegen. valid (0x10B5) liegt woanders, bleibt separat.
+        // name_idx faellt weg: Namen sind ohne korrekten Offset ohnehin leer.
+        static_assert(cod::player::team < cod::player::pos, "team vor pos erwartet");
+        constexpr size_t kTeamPosLen = (size_t)(cod::player::pos - cod::player::team) + 8;
+        uint8_t teampos[cod::kMaxSlots][kTeamPosLen] = {};
 
         auto scatter1 = safe_scatter_init();
         if (scatter1) {
@@ -347,65 +381,17 @@ static void dma_thread_fn()
                 if (i == snap.local_idx) continue;
                 auto pa = cb + (std::uint64_t)i * cod::player::size;
                 safe_scatter_prep(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid);
-                safe_scatter_prep(scatter1, pa + cod::player::team, 1, (PBYTE)&slots[i].team);
-                safe_scatter_prep(scatter1, pa + cod::player::pos, 8, (PBYTE)&slots[i].pos_ptr);
-                safe_scatter_prep(scatter1, pa + name_idx_offset, 4, (PBYTE)&slots[i].name_idx);
+                safe_scatter_prep(scatter1, pa + cod::player::team, (DWORD)kTeamPosLen, (PBYTE)teampos[i]);
             }
             safe_scatter_execute(scatter1);
             safe_scatter_close(scatter1);
-        }
-
-        // --- name_index Offset-Probe: einmal beim Start den richtigen Offset suchen ---
-        if (!name_idx_probed && cycle == 2) {
-            // Suche im Player-Struct nach einem int32 im Bereich 0-200
-            // Teste Offsets in der Nähe von 0x3038 und an bekannten Stellen
-            static const uintptr_t probe_offsets[] = {
-                0x3038, 0x3034, 0x303C, 0x3040, 0x3030, 0x3044, 0x3048, 0x302C,
-                0x3050, 0x3058, 0x3060, 0x3020, 0x3028, 0x3068, 0x3070, 0x3078,
-                0x3010, 0x3018, 0x3000, 0x2FF8, 0x2FF0, 0x3080, 0x3088, 0x3090,
-                // Auch andere bekannte Positionen für name_index in verschiedenen COD-Builds:
-                0x1B10, 0x1B14, 0x1B18, 0x1E10, 0x1E14, 0x26D0, 0x26D4,
-            };
-            int first_valid = -1;
-            for (int s = 0; s < cod::kMaxSlots && first_valid < 0; ++s) {
-                if (slots[s].valid && s != snap.local_idx) first_valid = s;
-            }
-            if (first_valid >= 0) {
-                uint64_t pa = cb + (uint64_t)first_valid * cod::player::size;
-                printf("[PROBE] Suche name_index Offset (Spieler %d bei 0x%llX)...\n", first_valid, (unsigned long long)pa);
-                for (auto off : probe_offsets) {
-                    int32_t val = 0;
-                    safe_read(nullptr, pa + off, &val, 4);
-                    if (val >= 0 && val < 200) {
-                        printf("[PROBE]  0x%04X = %d  <-- gueltig!\n", (unsigned)off, val);
-                        // Prüfe ob der Name im name_array an diesem Index lesbar ist
-                        if (cod::is_heap(na_base)) {
-                            auto ne = na_base + (uint64_t)val * cod::name_array::size;
-                            char test_name[37] = {};
-                            safe_read(nullptr, ne + cod::name_array::entry_name, test_name, 36);
-                            test_name[36] = '\0';
-                            bool has_text = false;
-                            for (int c = 0; c < 36 && test_name[c]; ++c)
-                                if (test_name[c] >= 'A' && test_name[c] <= 'z') { has_text = true; break; }
-                            if (has_text) {
-                                printf("[PROBE]  -> Name: '%s' — TREFFER!\n", test_name);
-                                name_idx_offset = off;
-                                name_idx_probed = true;
-                                break;
-                            } else {
-                                printf("[PROBE]  -> Name leer bei idx %d\n", val);
-                            }
-                        }
-                    }
-                }
-                if (!name_idx_probed) {
-                    printf("[PROBE] Kein gueltiger name_index Offset gefunden, benutze Slot-Index\n");
-                    name_idx_probed = true;
-                }
+            for (int i = 0; i < cod::kMaxSlots; ++i) {
+                slots[i].team = teampos[i][0];
+                memcpy(&slots[i].pos_ptr, &teampos[i][cod::player::pos - cod::player::team], 8);
             }
         }
 
-        // --- Phase 2: pos + name + health + bones nur fuer gueltige Spieler ---
+        // --- Phase 2: Positionen der gueltigen Spieler ---
         struct ValidSlot { int idx; uint64_t pa; uint64_t pos_ptr; };
         ValidSlot valid_slots[cod::kMaxSlots];
         int valid_count = 0;
@@ -427,90 +413,44 @@ static void dma_thread_fn()
             DL(fb);
         }
 
-        // pos + health + name + bone_ptr in einem Scatter
-        struct DetailData {
-            cod::Vec3 pos;
-            int32_t health;
-            bool health_read; // true wenn health aus name_array gelesen wurde
-            char name[37];
-            uint64_t bone_mtx;
-        };
-        DetailData details[cod::kMaxSlots] = {};
-
-        // Scatter2: NUR Positionen lesen (names/health/bones deaktiviert = schnellerer Zyklus)
+        // Scatter2: nur die Positionen der gueltigen Spieler
+        cod::Vec3 pos_buf[cod::kMaxSlots] = {};
         auto scatter2 = safe_scatter_init();
         if (scatter2) {
             for (int v = 0; v < valid_count; ++v) {
                 auto& vs = valid_slots[v];
-                int i = vs.idx;
-                safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&details[i].pos);
+                safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&pos_buf[vs.idx]);
             }
             safe_scatter_execute(scatter2);
             safe_scatter_close(scatter2);
         }
 
-        // Phase 3 (Bones) DEAKTIVIERT — Bone-Index-Verschlüsselung nicht geknackt
-        // Spart ~50% DMA-Bandbreite pro Zyklus
-
         // --- Ergebnis zusammenbauen ---
         int dbg_bad_pos = 0, dbg_dead = 0, dbg_far = 0;
         for (int v = 0; v < valid_count; ++v) {
-            int i = valid_slots[v].idx;
+            const int i = valid_slots[v].idx;
             auto& pl = snap.players[i];
-            auto& d = details[i];
+            const cod::Vec3& p = pos_buf[i];
             if (cycle < 2 && v < 3) {
-                char pb[160]; snprintf(pb,sizeof(pb),"[DMA]  raw[%d] pos=(%.1f,%.1f,%.1f) hp=%d hread=%d posptr=0x%llX",
-                    i, d.pos.x, d.pos.y, d.pos.z, d.health, d.health_read?1:0, (unsigned long long)valid_slots[v].pos_ptr);
+                char pb[160]; snprintf(pb,sizeof(pb),"[DMA]  raw[%d] pos=(%.1f,%.1f,%.1f) posptr=0x%llX",
+                    i, p.x, p.y, p.z, (unsigned long long)valid_slots[v].pos_ptr);
                 DL(pb);
             }
-            if (!cod::plausible_pos(d.pos)) { dbg_bad_pos++; continue; }
-            // Stale-Check: Spieler deren Position eingefroren ist = tot
-            g_stale[i].update(d.pos);
+            if (!cod::plausible_pos(p)) { dbg_bad_pos++; continue; }
+            // Stale-Check: Position eingefroren = tot oder vom Server nicht mehr gestreamt
+            g_stale[i].update(p);
             if (g_stale[i].is_stale()) { dbg_dead++; continue; }
-            float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
+            const float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, p) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) { dbg_far++; continue; }
 
             pl.valid = true;
             pl.team = slots[i].team;
-            pl.pos = d.pos;
-            pl.head_pos = { d.pos.x, d.pos.y, d.pos.z + 70.0f };
+            pl.pos = p;
+            pl.head_pos = { p.x, p.y, p.z + 70.0f };
             pl.dist = dist;
-            pl.health = (d.health > 0 && d.health <= 250) ? d.health : 150;
-
-            d.name[36] = '\0';
-            for (int c = 0; d.name[c]; ++c)
-                if (d.name[c] < 32 || d.name[c] > 126) { d.name[c] = '\0'; break; }
-            memcpy(pl.name, d.name, 37);
-
-            if (cycle < 3 && snap.player_count < 3) {
-                char pb[192]; snprintf(pb,sizeof(pb),"[DMA]  player[%d] dist=%.0f hp=%d name='%s' name_idx=%d health_read=%d",
-                    i, dist, pl.health, pl.name, slots[i].name_idx, d.health_read?1:0);
-                DL(pb);
-            }
-
-            // Bones
-            pl.has_bones = false;
-            if (cod::is_heap(d.bone_mtx)) {
-                bool any = false;
-                // Spine fallback fractions (indices 0-6)
-                static const float spine_frac[] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.7f, 0.9f, 1.0f };
-                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
-                    auto& br = bone_raw[i][b];
-                    if (std::fabs(br.x) < 200 && std::fabs(br.y) < 200 && std::fabs(br.z) < 200) {
-                        pl.bones[b] = { d.pos.x + br.x, d.pos.y + br.y, d.pos.z + br.z };
-                        any = true;
-                    } else if (b < 7) {
-                        pl.bones[b] = { d.pos.x, d.pos.y, d.pos.z + 70.0f * spine_frac[b] };
-                    } else {
-                        // Limb fallback: use nearest spine bone position
-                        int spine_ref = (b <= 12) ? 4 : 0; // arms→neck, legs→pelvis
-                        pl.bones[b] = pl.bones[spine_ref];
-                    }
-                }
-                pl.has_bones = any;
-                if (any) pl.head_pos = pl.bones[5];
-            }
-
+            pl.health = 150;   // ohne name_array kein echter Wert
+            pl.name[0] = '\0'; // dito
+            pl.has_bones = false; // Bone-Matrix verschluesselt, Aimbot nutzt Z-Fallback
             ++snap.player_count;
         }
 
@@ -591,7 +531,27 @@ static void dma_thread_fn()
                 snap.refdef.width, snap.refdef.height, valid_count, snap.player_count, dbg_bad_pos, dbg_dead, dbg_far);
             DL(vb);
         }
+        // Generation + Zeitstempel: der Render-Thread erkennt daran neue Daten
+        snap.gen = ++g_dma_gen;
+        snap.stamp = GetTickCount();
         g_front.store(back, std::memory_order_release);
+
+        // Zyklus-Dauer messen — das sagt uns ob ESP ruckelt weil DMA zu langsam ist
+        {
+            const DWORD dur = snap.stamp - cycle_start;
+            cycle_ms_sum += dur; ++cycle_ms_n;
+            if (snap.stamp - last_perf_log > 3000) {
+                last_perf_log = snap.stamp;
+                char pb[128];
+                snprintf(pb, sizeof(pb), "[DMA] Zyklus: %lu ms im Schnitt (%.1f Hz), %d Spieler",
+                    (unsigned long)(cycle_ms_sum / (cycle_ms_n ? cycle_ms_n : 1)),
+                    1000.0f / (float)(cycle_ms_sum / (cycle_ms_n ? cycle_ms_n : 1) + 1),
+                    snap.player_count);
+                printf("%s\n", pb);
+                if (g_dlog) { fprintf(g_dlog, "%s\n", pb); fflush(g_dlog); }
+                cycle_ms_sum = 0; cycle_ms_n = 0;
+            }
+        }
         if (cycle < 5) DL("[DMA]  cycle done");
         ++cycle;
         Sleep(1); // DMA-Thread pacing: verhindert 100% CPU, ~1ms reicht
@@ -1029,7 +989,9 @@ int main(int, char**)
                     }
 
                     // --- Healthbar (draggable position) ---
-                    if (zx::b_esp_health) esp::draw_healthbar(dl, box, pl.health, 150);
+                    // Healthbar nur wenn echte Werte vorliegen — sonst steht bei
+                    // jedem Gegner ein voller Balken, der nichts aussagt.
+                    if (zx::b_esp_health && pl.name[0]) esp::draw_healthbar(dl, box, pl.health, 150);
 
                     // --- Text labels (draggable offsets from box center) ---
                     auto draw_ot = [&](const char* txt, ImU32 tc, float ox, float oy) {
