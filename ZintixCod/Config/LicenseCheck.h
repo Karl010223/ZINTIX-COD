@@ -62,46 +62,110 @@ inline void get_hwid(char* buf, int maxlen) {
     snprintf(buf, maxlen, "%08X-%s", serial, computer);
 }
 
-// API-Pruefung
-inline bool verify_key() {
-    char hwid[128] = {};
-    get_hwid(hwid, sizeof(hwid));
+// KeyAuth API
+inline const char* KA_NAME = "ZINTIX-COD-DMA";
+inline const char* KA_OWNERID = "xAiyLBT4ny";
+inline const char* KA_VERSION = "1.0";
 
-    // JSON-safe: Anfuehrungszeichen und Backslashes escapen
-    char safe_key[256] = {}, safe_hwid[256] = {};
-    { int j = 0; for (int i = 0; g_key[i] && j < 254; i++) { if (g_key[i] == '"' || g_key[i] == '\\') safe_key[j++] = '\\'; safe_key[j++] = g_key[i]; } }
-    { int j = 0; for (int i = 0; hwid[i] && j < 254; i++) { if (hwid[i] == '"' || hwid[i] == '\\') safe_hwid[j++] = '\\'; safe_hwid[j++] = hwid[i]; } }
-    char body[512];
-    snprintf(body, sizeof(body), "{\"key\":\"%s\",\"device\":\"%s\",\"product\":\"cod\"}", safe_key, safe_hwid);
+// KeyAuth Session-ID (wird bei init vergeben)
+inline char g_ka_session[65] = "";
 
+// KeyAuth HTTP POST Helper
+inline bool ka_post(const char* body, char* resp, int resp_max) {
     HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
-    if (!ses) { snprintf(g_status, sizeof(g_status), "WinHTTP init fehlgeschlagen"); return false; }
-    HINTERNET con = WinHttpConnect(ses, L"zintixdma.com", 443, 0);
-    if (!con) { WinHttpCloseHandle(ses); snprintf(g_status, sizeof(g_status), "Verbindung fehlgeschlagen"); return false; }
-    HINTERNET req = WinHttpOpenRequest(con, L"POST", L"/api/verify", nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
-    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); snprintf(g_status, sizeof(g_status), "Request fehlgeschlagen"); return false; }
-
-    const wchar_t* hdrs = L"Content-Type: application/json\r\n";
+    if (!ses) return false;
+    HINTERNET con = WinHttpConnect(ses, L"keyauth.win", 443, 0);
+    if (!con) { WinHttpCloseHandle(ses); return false; }
+    HINTERNET req = WinHttpOpenRequest(con, L"POST", L"/api/1.2/", nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false; }
+    const wchar_t* hdrs = L"Content-Type: application/x-www-form-urlencoded\r\n";
     BOOL ok = WinHttpSendRequest(req, hdrs, -1, (void*)body, (DWORD)strlen(body), (DWORD)strlen(body), 0);
     if (!ok || !WinHttpReceiveResponse(req, nullptr)) {
-        WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
-        snprintf(g_status, sizeof(g_status), "Server nicht erreichbar");
+        WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false;
+    }
+    DWORD total = 0;
+    while (true) {
+        DWORD rd = 0;
+        if (!WinHttpReadData(req, resp + total, (DWORD)(resp_max - 1 - total), &rd) || rd == 0) break;
+        total += rd;
+    }
+    resp[total] = '\0';
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    return total > 0;
+}
+
+// URL-encode helper
+inline void url_encode(const char* src, char* dst, int maxlen) {
+    int j = 0;
+    for (int i = 0; src[i] && j < maxlen - 4; i++) {
+        char c = src[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~')
+            dst[j++] = c;
+        else { snprintf(dst + j, 4, "%%%02X", (unsigned char)c); j += 3; }
+    }
+    dst[j] = '\0';
+}
+
+// KeyAuth: Init Session
+inline bool ka_init() {
+    char body[512];
+    snprintf(body, sizeof(body), "type=init&name=%s&ownerid=%s&ver=%s", KA_NAME, KA_OWNERID, KA_VERSION);
+    char resp[2048] = {};
+    if (!ka_post(body, resp, sizeof(resp))) return false;
+    // Parse sessionid from response: "sessionid":"xxxxx"
+    const char* sid = strstr(resp, "\"sessionid\":\"");
+    if (!sid) {
+        printf("[KEYAUTH] Init fehlgeschlagen: %s\n", resp);
+        return false;
+    }
+    sid += 13;
+    const char* end = strchr(sid, '"');
+    if (!end) return false;
+    size_t len = end - sid; if (len > 64) len = 64;
+    memcpy(g_ka_session, sid, len); g_ka_session[len] = '\0';
+    printf("[KEYAUTH] Session: %s\n", g_ka_session);
+    return true;
+}
+
+// API-Pruefung via KeyAuth
+inline bool verify_key() {
+    // 1. Init session
+    if (!ka_init()) {
+        snprintf(g_status, sizeof(g_status), "KeyAuth Server nicht erreichbar");
         return false;
     }
 
-    char resp[1024] = {};
-    DWORD rd = 0;
-    WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);
-    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    // 2. HWID
+    char hwid[128] = {};
+    get_hwid(hwid, sizeof(hwid));
+    char hwid_enc[256] = {};
+    url_encode(hwid, hwid_enc, sizeof(hwid_enc));
+    char key_enc[256] = {};
+    url_encode(g_key, key_enc, sizeof(key_enc));
 
-    if (strstr(resp, "\"valid\":true")) {
+    // 3. License request
+    char body[1024];
+    snprintf(body, sizeof(body), "type=license&key=%s&hwid=%s&sessionid=%s&name=%s&ownerid=%s",
+        key_enc, hwid_enc, g_ka_session, KA_NAME, KA_OWNERID);
+
+    char resp[4096] = {};
+    if (!ka_post(body, resp, sizeof(resp))) {
+        snprintf(g_status, sizeof(g_status), "KeyAuth Server nicht erreichbar");
+        return false;
+    }
+
+    printf("[KEYAUTH] Response: %.200s\n", resp);
+
+    // 4. Parse response
+    if (strstr(resp, "\"success\":true")) {
         g_valid = true;
-        const char* exp = strstr(resp, "\"expires\":");
-        if (exp) {
-            long long ts = 0;
-            sscanf(exp, "\"expires\":%lld", &ts);
-            if (ts > 0) {
-                time_t t = (time_t)ts;
+        // Parse expiry: "subscription":"xxxxx" contains expiry as unix timestamp in "timeleft"
+        const char* tl = strstr(resp, "\"timeleft\":\"");
+        if (tl) {
+            tl += 12;
+            long long secs = atoll(tl);
+            if (secs > 0) {
+                time_t t = time(nullptr) + (time_t)secs;
                 struct tm tm = {};
                 localtime_s(&tm, &t);
                 char datestr[32];
@@ -116,18 +180,26 @@ inline bool verify_key() {
         return true;
     }
 
-    const char* reason = strstr(resp, "\"reason\":\"");
-    if (reason) {
-        reason += 10;
-        const char* end = strchr(reason, '"');
-        char r[64] = {};
-        if (end) { size_t len = end - reason; if (len > 63) len = 63; memcpy(r, reason, len); r[len] = '\0'; }
-        if (strcmp(r, "unknown") == 0) snprintf(g_status, sizeof(g_status), "Key nicht gefunden");
-        else if (strcmp(r, "revoked") == 0) snprintf(g_status, sizeof(g_status), "Lizenz gesperrt");
-        else if (strcmp(r, "expired") == 0) snprintf(g_status, sizeof(g_status), "Lizenz abgelaufen");
-        else if (strcmp(r, "wrong_product") == 0) snprintf(g_status, sizeof(g_status), "Key ist fuer ein anderes Produkt");
-        else if (strcmp(r, "other_device") == 0) snprintf(g_status, sizeof(g_status), "Max. Geraeteanzahl erreicht");
-        else snprintf(g_status, sizeof(g_status), "Key ungueltig: %s", r);
+    // Error handling
+    const char* msg = strstr(resp, "\"message\":\"");
+    if (msg) {
+        msg += 11;
+        const char* end = strchr(msg, '"');
+        char m[128] = {};
+        if (end) { size_t len = end - msg; if (len > 127) len = 127; memcpy(m, msg, len); m[len] = '\0'; }
+        // KeyAuth error messages → deutsch
+        if (strstr(m, "not found") || strstr(m, "does not exist"))
+            snprintf(g_status, sizeof(g_status), "Key nicht gefunden");
+        else if (strstr(m, "expired"))
+            snprintf(g_status, sizeof(g_status), "Lizenz abgelaufen");
+        else if (strstr(m, "banned") || strstr(m, "blacklisted"))
+            snprintf(g_status, sizeof(g_status), "Lizenz gesperrt");
+        else if (strstr(m, "HWID") || strstr(m, "hwid") || strstr(m, "hardware"))
+            snprintf(g_status, sizeof(g_status), "HWID stimmt nicht (anderes Geraet)");
+        else if (strstr(m, "used"))
+            snprintf(g_status, sizeof(g_status), "Key wurde bereits aktiviert");
+        else
+            snprintf(g_status, sizeof(g_status), "%s", m);
     } else {
         snprintf(g_status, sizeof(g_status), "Key ungueltig");
     }
