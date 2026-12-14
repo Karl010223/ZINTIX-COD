@@ -121,15 +121,27 @@ inline DumpResult dump_offsets(ReadFn fn, void* ctx, uint64_t base) {
         return result;
     }
     printf("[+] PE timestamp: 0x%08X  SizeOfImage: 0x%X\n", result.pe.timestamp, result.pe.image_size);
-    printf("[+] .text: 0x%llX (0x%X bytes)\n", (unsigned long long)result.pe.text_start, result.pe.text_size);
+    // Alle executable sections ausgeben
+    for (int s = 0; s < result.pe.exec_count; s++)
+        printf("[+] %s: 0x%llX (0x%X bytes)\n", result.pe.exec_sections[s].name,
+            (unsigned long long)result.pe.exec_sections[s].start, result.pe.exec_sections[s].size);
     if (result.pe.rdata_start)
         printf("[+] .rdata: 0x%llX (0x%X bytes)\n", (unsigned long long)result.pe.rdata_start, result.pe.rdata_size);
 
-    // 2) Globale Offsets scannen
+    // Helper: scannt alle executable sections nach einem pattern
+    auto scan_all_exec = [&](const Pattern& pat) -> uint64_t {
+        for (int s = 0; s < result.pe.exec_count; s++) {
+            uint64_t hit = scan(fn, ctx, result.pe.exec_sections[s].start, result.pe.exec_sections[s].size, pat);
+            if (hit) return hit;
+        }
+        return 0;
+    };
+
+    // 2) Globale Offsets scannen (alle executable sections)
     printf("\n--- Globale Offsets ---\n");
     for (auto& sig : get_global_sigs()) {
         Pattern pat = Pattern::from_ida(sig.pattern);
-        uint64_t hit = scan(fn, ctx, result.pe.text_start, result.pe.text_size, pat);
+        uint64_t hit = scan_all_exec(pat);
 
         FoundOffset fo = {sig.name, 0, 0, false};
         if (hit) {
@@ -149,11 +161,11 @@ inline DumpResult dump_offsets(ReadFn fn, void* ctx, uint64_t base) {
         result.globals.push_back(fo);
     }
 
-    // 3) Decrypt-Stubs scannen
+    // 3) Decrypt-Stubs scannen (alle executable sections)
     printf("\n--- Decrypt Stubs ---\n");
     for (auto& sig : get_decrypt_sigs()) {
         Pattern pat = Pattern::from_ida(sig.pattern);
-        uint64_t hit = scan(fn, ctx, result.pe.text_start, result.pe.text_size, pat);
+        uint64_t hit = scan_all_exec(pat);
 
         FoundOffset fo = {sig.name, 0, 0, false};
         if (hit) {
@@ -162,7 +174,6 @@ inline DumpResult dump_offsets(ReadFn fn, void* ctx, uint64_t base) {
             fo.found = true;
             printf("[+] %-25s = 0x%llX  (RVA 0x%llX)\n", sig.name, (unsigned long long)fo.abs_addr, (unsigned long long)fo.value);
 
-            // Dump die ersten 4KB der Funktion fuer analyse
             DumpResult::DecryptFunc df;
             df.name = sig.name;
             df.addr = hit;
@@ -175,10 +186,9 @@ inline DumpResult dump_offsets(ReadFn fn, void* ctx, uint64_t base) {
         result.decrypt_rvas.push_back(fo);
     }
 
-    // Auch in .rdata scannen falls .text nichts bringt
+    // Auch in .rdata scannen falls noch was fehlt
     for (auto& fo : result.globals) {
         if (!fo.found && result.pe.rdata_size > 0) {
-            // Nochmal in rdata versuchen mit gleichem pattern
             for (auto& sig : get_global_sigs()) {
                 if (fo.name != sig.name) continue;
                 Pattern pat = Pattern::from_ida(sig.pattern);

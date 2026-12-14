@@ -32,7 +32,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
-      <AdditionalDependencies>d3d11.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3d11.lib;dwmapi.lib;Cabinet.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
@@ -57,12 +57,23 @@
     <ClInclude Include="ESP\AimDevice.h" />
     <ClInclude Include="ESP\WebRadar.h" />
     <ClInclude Include="ESP\ConfigSync.h" />
+    <ClInclude Include="Config\ConfigFile.h" />
+    <ClInclude Include="Config\ConfigIO.h" />
+    <ClInclude Include="Config\LicenseCheck.h" />
+    <ClInclude Include="Config\CloudConfig.h" />
     <ClInclude Include="Dumper\PatternScan.h" />
     <ClInclude Include="Dumper\OffsetDumper.h" />
+    <ClInclude Include="Dumper\SelfDump.h" />
+    <ClInclude Include="Dumper\Sha256.h" />
+    <ClCompile Include="Dumper\SelfDump.cpp" />
     <ClCompile Include="Dumper\DumperMain.cpp">
       <ExcludedFromBuild>true</ExcludedFromBuild>
     </ClCompile>
     <None Include="Dumper\signatures.json" />
+    <ClInclude Include="Fonts\InterMediumData.h" />
+    <ClInclude Include="Resources\DllExtractor.h" />
+    <ClInclude Include="Resources\resource_ids.h" />
+    <ResourceCompile Include="Resources\embedded_dlls.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

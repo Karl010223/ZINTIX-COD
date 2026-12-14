@@ -100,8 +100,11 @@ inline AimTarget find_target(const esp::EspState& s)
 
 	const float cx = static_cast<float>(s.refdef.width)  * 0.5f;
 	const float cy = static_cast<float>(s.refdef.height) * 0.5f;
-	const float fov_px = static_cast<float>(zx::i_aim_fov) / 360.0f
-		* static_cast<float>(s.refdef.width);
+	// FOV in Pixel: aim_fov relativ zum Spiel-FOV auf halbe Bildschirmbreite
+	const float screen_fov = atanf(s.refdef.fov.x) * 2.0f * 57.2957795f;
+	const float fov_px = (screen_fov > 1.0f)
+		? (static_cast<float>(zx::i_aim_fov) / screen_fov) * (static_cast<float>(s.refdef.width) * 0.5f)
+		: static_cast<float>(zx::i_aim_fov) * 3.0f;
 	const std::uint64_t now = GetTickCount64();
 	const int bone_id = target_bone();
 
@@ -118,8 +121,9 @@ inline AimTarget find_target(const esp::EspState& s)
 		const auto name_idx = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
 		const std::uint64_t ne = (cod::is_heap(na_base) && name_idx >= 0 && name_idx < 1000)
 			? na_base + static_cast<std::uint64_t>(name_idx) * cod::name_array::size : 0;
-		const int alive = ne ? cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_alive) : 1;
-		if (alive == 0) continue;
+		// alive: health-basiert statt entry_alive (0x78 unzuverlaessig)
+		const int health = ne ? cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health) : 150;
+		if (ne && health <= 0) continue;
 
 		// team (1 Byte!)
 		const auto team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));
@@ -160,9 +164,10 @@ inline AimTarget find_target(const esp::EspState& s)
 			target_pos.z += vel.z * pred_time;
 		}
 
-		// W2S mit camera als origin
+		// W2S: gleicher origin wie ESP (local_pos bevorzugt, camera als fallback)
+		const cod::Vec3& aim_origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
 		esp::Vec2i sp{};
-		if (!esp::w2s_cam(s.refdef, s.camera, target_pos, sp)) continue;
+		if (!esp::w2s_cam(s.refdef, aim_origin, target_pos, sp)) continue;
 
 		const float d2c = std::sqrt((sp.x - cx) * (sp.x - cx) + (sp.y - cy) * (sp.y - cy));
 		if (d2c > fov_px) continue; // ausserhalb des aim-fov

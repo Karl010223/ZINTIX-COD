@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <atomic>
 
 // forward: settings aus zintix_menu.h (globals)
 // alle inline-variablen die der renderer braucht
@@ -31,6 +32,9 @@ namespace zx {
 	extern float col_visible[4], col_hidden[4], col_team[4];
 	extern int   i_box_style, i_espdist;
 	extern float f_esp_thick, f_skel_thick;
+	extern float f_name_ox, f_name_oy, f_dist_ox, f_dist_oy;
+	extern float f_weapon_ox, f_weapon_oy, f_health_ox, f_health_oy;
+	extern bool  b_esp_head_dot;
 	extern bool  b_vischeck, b_ignore_team;
 	// radar
 	extern bool  b_radar;
@@ -59,11 +63,23 @@ inline ImU32 col4(const float c[4]) { return ImGui::ColorConvertFloat4ToU32(ImVe
 inline ImU32 col4a(const float c[4], float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], c[3] * a)); }
 
 // globale kamera-position (ueberlebt einzelne fehlgeschlagene reads)
-inline cod::Vec3 g_w2s_camera{};
+// atomarer copy: render-thread liest snapshot, esp-thread schreibt per store()
+inline std::atomic<float> g_w2s_cam_x{}, g_w2s_cam_y{}, g_w2s_cam_z{};
+inline void store_w2s_camera(const cod::Vec3& c) {
+	g_w2s_cam_x.store(c.x, std::memory_order_relaxed);
+	g_w2s_cam_y.store(c.y, std::memory_order_relaxed);
+	g_w2s_cam_z.store(c.z, std::memory_order_release);
+}
+inline cod::Vec3 load_w2s_camera() {
+	float z = g_w2s_cam_z.load(std::memory_order_acquire);
+	return { g_w2s_cam_x.load(std::memory_order_relaxed),
+	         g_w2s_cam_y.load(std::memory_order_relaxed), z };
+}
 
 // w2s wrapper: 3-arg version fuer draw-funktionen die keine cam bekommen
 inline bool w2s(const cod::RefDef& ref, const cod::Vec3& world, Vec2i& out) {
-	return w2s_cam(ref, g_w2s_camera, world, out);
+	const cod::Vec3 cam = load_w2s_camera();
+	return w2s_cam(ref, cam, world, out);
 }
 
 // vis-check: liest das bit aus visible_client_bits (1 = sichtbar fuer den lokalen spieler)
@@ -118,18 +134,26 @@ inline void draw_box_2d(ImDrawList* dl, const Box2D& b, ImU32 col, float thick)
 inline void draw_box_corner(ImDrawList* dl, const Box2D& b, ImU32 col, float thick)
 {
 	const Corner c = calc_corners(b);
-	auto line = [&](float x1, float y1, float x2, float y2) {
-		dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), IM_COL32(0, 0, 0, 100), thick + 1.0f);
-		dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), col, thick);
-	};
-	line(c.tl.x, c.tl.y, c.tl.x + c.len, c.tl.y);
-	line(c.tl.x, c.tl.y, c.tl.x, c.tl.y + c.len);
-	line(c.tr.x, c.tr.y, c.tr.x - c.len, c.tr.y);
-	line(c.tr.x, c.tr.y, c.tr.x, c.tr.y + c.len);
-	line(c.bl.x, c.bl.y, c.bl.x + c.len, c.bl.y);
-	line(c.bl.x, c.bl.y, c.bl.x, c.bl.y - c.len);
-	line(c.br.x, c.br.y, c.br.x - c.len, c.br.y);
-	line(c.br.x, c.br.y, c.br.x, c.br.y - c.len);
+	const ImU32 bg = IM_COL32(0, 0, 0, 160);
+	// draw all shadow lines first (single pass = no overlap artifacts)
+	const float ot = thick + 1.5f;
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x + c.len, c.tl.y), bg, ot);
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x, c.tl.y + c.len), bg, ot);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x - c.len, c.tr.y), bg, ot);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x, c.tr.y + c.len), bg, ot);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x + c.len, c.bl.y), bg, ot);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x, c.bl.y - c.len), bg, ot);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x - c.len, c.br.y), bg, ot);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x, c.br.y - c.len), bg, ot);
+	// then all color lines (clean, no double-draw)
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x + c.len, c.tl.y), col, thick);
+	dl->AddLine(ImVec2(c.tl.x, c.tl.y), ImVec2(c.tl.x, c.tl.y + c.len), col, thick);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x - c.len, c.tr.y), col, thick);
+	dl->AddLine(ImVec2(c.tr.x, c.tr.y), ImVec2(c.tr.x, c.tr.y + c.len), col, thick);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x + c.len, c.bl.y), col, thick);
+	dl->AddLine(ImVec2(c.bl.x, c.bl.y), ImVec2(c.bl.x, c.bl.y - c.len), col, thick);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x - c.len, c.br.y), col, thick);
+	dl->AddLine(ImVec2(c.br.x, c.br.y), ImVec2(c.br.x, c.br.y - c.len), col, thick);
 }
 
 // body-fitted 3D-box: benutzt bone-positionen (kopf, becken) fuer die vertikale,
@@ -178,18 +202,24 @@ inline void draw_healthbar(ImDrawList* dl, const Box2D& b, int hp, int max_hp)
 	if (max_hp <= 0) max_hp = 100;
 	const float frac = static_cast<float>(hp < 0 ? 0 : (hp > max_hp ? max_hp : hp))
 		/ static_cast<float>(max_hp);
-	const float bar_w = 3.0f;
-	const float x = b.x - bar_w - 3.0f;
+	const float bar_w = 2.5f;
+	// health position from drag offset (normalized to box height)
+	const float x = (b.x + b.w * 0.5f) + zx::f_health_ox * b.h - bar_w * 0.5f;
 	const float h = b.h * frac;
-	// hintergrund
-	dl->AddRectFilled(ImVec2(x - 1, b.y - 1), ImVec2(x + bar_w + 1, b.y + b.h + 1), IM_COL32(0, 0, 0, 160));
-	// farbe: gruen -> gelb -> rot
-	ImU32 hp_col;
-	if (frac > 0.5f)
-		hp_col = IM_COL32(static_cast<int>((1.0f - frac) * 2.0f * 255), 255, 0, 255);
-	else
-		hp_col = IM_COL32(255, static_cast<int>(frac * 2.0f * 255), 0, 255);
-	dl->AddRectFilled(ImVec2(x, b.y + b.h - h), ImVec2(x + bar_w, b.y + b.h), hp_col);
+	// background with rounded rect (1px outline)
+	dl->AddRectFilled(ImVec2(x - 1, b.y - 1), ImVec2(x + bar_w + 1, b.y + b.h + 1), IM_COL32(0, 0, 0, 200), 1.5f);
+	// gradient: green at top -> yellow at mid -> red at bottom
+	ImU32 col_top, col_bot;
+	if (frac > 0.5f) {
+		col_top = IM_COL32(50, 255, 50, 255);
+		col_bot = IM_COL32(static_cast<int>(255 - (frac - 0.5f) * 2.f * 205), 255, 50, 255);
+	} else {
+		col_top = IM_COL32(255, static_cast<int>(frac * 2.f * 255), 30, 255);
+		col_bot = IM_COL32(255, static_cast<int>(frac * 2.f * 180), 30, 255);
+	}
+	const float bar_top = b.y + b.h - h;
+	dl->AddRectFilledMultiColor(ImVec2(x, bar_top), ImVec2(x + bar_w, b.y + b.h),
+		col_top, col_top, col_bot, col_bot);
 }
 
 // platten-anzeige: kleine blaue rechtecke rechts neben der box
@@ -204,20 +234,52 @@ inline void draw_plates(ImDrawList* dl, const Box2D& b, int plates, ImU32 col)
 	}
 }
 
-// text mit schatten fuer lesbarkeit
-inline void draw_text_shadow(ImDrawList* dl, float x, float y, ImU32 col, const char* text)
+// text mit 2-pass outline: diagonal shadow + fill (3 calls statt 5, fast gleiche Qualitaet)
+inline void draw_text_outline(ImDrawList* dl, float x, float y, ImU32 col, const char* text)
 {
-	dl->AddText(ImVec2(x + 1, y + 1), IM_COL32(0, 0, 0, 180), text);
+	const ImU32 bg = IM_COL32(0, 0, 0, 220);
+	dl->AddText(ImVec2(x - 1, y - 1), bg, text);
+	dl->AddText(ImVec2(x + 1, y + 1), bg, text);
 	dl->AddText(ImVec2(x, y), col, text);
 }
 
-// bone-links fuer skeleton
+// zentrierter text (horizontal)
+inline void draw_text_centered(ImDrawList* dl, float cx, float y, ImU32 col, const char* text)
+{
+	const ImVec2 sz = ImGui::CalcTextSize(text);
+	draw_text_outline(dl, cx - sz.x * 0.5f, y, col, text);
+}
+
+// legacy alias
+inline void draw_text_shadow(ImDrawList* dl, float x, float y, ImU32 col, const char* text)
+{
+	draw_text_outline(dl, x, y, col, text);
+}
+
+// bone-links fuer full-body skeleton (blur.gg style)
 inline constexpr int kSkelPairs[][2] = {
-	{ cod::bone::head,   cod::bone::neck },
-	{ cod::bone::neck,   cod::bone::chest },
-	{ cod::bone::chest,  cod::bone::pelvis },
+	// spine
+	{ cod::bone::head,          cod::bone::neck },
+	{ cod::bone::neck,          cod::bone::chest },
+	{ cod::bone::chest,         cod::bone::pelvis },
+	// left arm
+	{ cod::bone::neck,          cod::bone::left_shoulder },
+	{ cod::bone::left_shoulder, cod::bone::left_elbow },
+	{ cod::bone::left_elbow,    cod::bone::left_wrist },
+	// right arm
+	{ cod::bone::neck,          cod::bone::right_shoulder },
+	{ cod::bone::right_shoulder,cod::bone::right_elbow },
+	{ cod::bone::right_elbow,   cod::bone::right_wrist },
+	// left leg
+	{ cod::bone::pelvis,        cod::bone::left_hip },
+	{ cod::bone::left_hip,      cod::bone::left_knee },
+	{ cod::bone::left_knee,     cod::bone::left_ankle },
+	// right leg
+	{ cod::bone::pelvis,        cod::bone::right_hip },
+	{ cod::bone::right_hip,     cod::bone::right_knee },
+	{ cod::bone::right_knee,    cod::bone::right_ankle },
 };
-inline constexpr int kSkelPairCount = 3;
+inline constexpr int kSkelPairCount = 15;
 
 inline void draw_skeleton(ImDrawList* dl, cod::ReadFn fn, void* ctx,
 	const cod::RefDef& ref, std::uint64_t bone_base, int slot,
@@ -229,8 +291,29 @@ inline void draw_skeleton(ImDrawList* dl, cod::ReadFn fn, void* ctx,
 		if (!cod::plausible_pos(a) || !cod::plausible_pos(b)) continue;
 		Vec2i sa{}, sb{};
 		if (w2s(ref, a, sa) && w2s(ref, b, sb)) {
-			dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0, 0, 0, 100), thick + 1.0f);
+			dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0, 0, 0, 120), thick + 1.2f);
 			dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), col, thick);
+		}
+	}
+	// head circle (small ring at head bone, configurable)
+	if (!zx::b_esp_head_dot) return;
+	const cod::Vec3 head = get_bone_pos(fn, ctx, bone_base, slot, cod::bone::head, player_pos);
+	if (cod::plausible_pos(head)) {
+		Vec2i sh{};
+		if (w2s(ref, head, sh)) {
+			// radius proportional to distance (smaller when far)
+			const cod::Vec3 neck = get_bone_pos(fn, ctx, bone_base, slot, cod::bone::neck, player_pos);
+			float r = 5.0f;
+			if (cod::plausible_pos(neck)) {
+				Vec2i sn{};
+				if (w2s(ref, neck, sn)) {
+					r = std::sqrt((sh.x - sn.x) * (sh.x - sn.x) + (sh.y - sn.y) * (sh.y - sn.y)) * 0.7f;
+					if (r < 3.0f) r = 3.0f;
+					if (r > 14.0f) r = 14.0f;
+				}
+			}
+			dl->AddCircle(ImVec2(sh.x, sh.y), r, IM_COL32(0, 0, 0, 120), 16, thick + 1.2f);
+			dl->AddCircle(ImVec2(sh.x, sh.y), r, col, 16, thick);
 		}
 	}
 }
@@ -245,22 +328,22 @@ inline void draw_fov_circle(ImDrawList* dl, const cod::RefDef& ref)
 	// fov in pixel: fov-grad / screen-fov * bildschirmbreite/2
 	const float screen_fov_deg = std::atan(ref.fov.x) * 2.0f * (180.0f / 3.14159265f);
 	const float radius = (static_cast<float>(zx::i_aim_fov) / screen_fov_deg) * cx;
-	dl->AddCircle(ImVec2(cx, cy), radius, IM_COL32(255, 255, 255, 60), 64, 1.0f);
+	dl->AddCircle(ImVec2(cx, cy), radius, IM_COL32(0, 0, 0, 40), 64, 2.0f);
+	dl->AddCircle(ImVec2(cx, cy), radius, IM_COL32(255, 255, 255, 50), 64, 1.0f);
 }
 
 // --- radar ---
 
 inline void draw_radar_bg(ImDrawList* dl, float rx, float ry, float rr)
 {
-	dl->AddCircleFilled(ImVec2(rx, ry), rr, IM_COL32(10, 20, 35, 200));
-	dl->AddCircle(ImVec2(rx, ry), rr, IM_COL32(47, 155, 255, 100), 64, 1.0f);
-	// ringe
-	dl->AddCircle(ImVec2(rx, ry), rr * 0.5f, IM_COL32(255, 255, 255, 15), 48, 0.5f);
-	// kreuz
-	dl->AddLine(ImVec2(rx - rr, ry), ImVec2(rx + rr, ry), IM_COL32(255, 255, 255, 25));
-	dl->AddLine(ImVec2(rx, ry - rr), ImVec2(rx, ry + rr), IM_COL32(255, 255, 255, 25));
-	// eigener punkt
-	dl->AddCircleFilled(ImVec2(rx, ry), 3.0f, IM_COL32(47, 155, 255, 255));
+	// Viereckig + transparent (fuer Overlay auf Game-Minimap)
+	dl->AddRectFilled(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(5, 10, 20, 35), 4.0f);
+	dl->AddRect(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(47, 155, 255, 30), 4.0f, 0, 1.0f);
+	// Fadenkreuz
+	dl->AddLine(ImVec2(rx - rr, ry), ImVec2(rx + rr, ry), IM_COL32(255, 255, 255, 15));
+	dl->AddLine(ImVec2(rx, ry - rr), ImVec2(rx, ry + rr), IM_COL32(255, 255, 255, 15));
+	// Eigener Punkt
+	dl->AddCircleFilled(ImVec2(rx, ry), 2.5f, IM_COL32(47, 155, 255, 200));
 }
 
 inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
@@ -274,11 +357,10 @@ inline void draw_radar_dot(ImDrawList* dl, const cod::Vec3& cam, float cam_yaw,
 	float rx = dx * cos_y - dy * sin_y;
 	float ry = dx * sin_y + dy * cos_y;
 	rx /= zoom; ry /= zoom;
-	const float d = std::sqrt(rx * rx + ry * ry);
-	if (d > radar_r - 4.0f) {
-		const float s = (radar_r - 4.0f) / d;
-		rx *= s; ry *= s;
-	}
+	// Clamp auf Quadrat statt Kreis
+	const float lim = radar_r - 4.0f;
+	if (rx > lim) rx = lim; if (rx < -lim) rx = -lim;
+	if (ry > lim) ry = lim; if (ry < -lim) ry = -lim;
 	dl->AddCircleFilled(ImVec2(radar_x + rx, radar_y + ry), vis ? 4.0f : 3.0f, col);
 }
 
@@ -294,19 +376,16 @@ struct CachedPlayer {
 	bool          visible = false;
 };
 
-// Double-Buffer: ESP schreibt in write_buf, dann swap in read_buf
 inline CachedPlayer g_players_buf[2][cod::kMaxSlots]{};
 inline int g_player_count_buf[2] = {};
-inline int g_write_idx = 0;  // ESP schreibt hier
-inline int g_read_idx = 1;   // Render liest hier
+inline int g_write_idx = 0;
+inline int g_read_idx = 1;
 inline std::mutex g_swap_mutex;
 inline DWORD g_last_player_update = 0;
 
-// Render benutzt diese (zeigt auf den read buffer)
 inline CachedPlayer* g_players = g_players_buf[1];
 inline int g_player_count = 0;
 
-// Nach dem Schreiben: swap buffers
 inline void swap_player_buffers() {
 	std::lock_guard<std::mutex> lock(g_swap_mutex);
 	g_read_idx = g_write_idx;
@@ -361,7 +440,7 @@ inline void update_camera(EspState& s)
 		s.camera_yaw = cod::read_camera_angles(s.fn, s.ctx, camPtr).y;
 		// Camera pos auch lesen (fuer Fallback)
 		const auto c = cod::read_camera_pos(s.fn, s.ctx, camPtr);
-		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; g_w2s_camera = c; }
+		if (cod::plausible_pos(c)) { s.camera = c; g_last_camera = c; store_w2s_camera(c); }
 	}
 
 	// LOKALE SPIELERPOSITION (stabil! Springt nicht wie camera_base)
@@ -542,7 +621,8 @@ inline LootInfo classify_loot(cod::ReadFn fn, void* ctx, std::uint64_t base, std
 inline void render_world(const EspState& s, ImDrawList* dl)
 {
 	if (!zx::b_world) return;
-	const std::uint64_t loot_base = s.base + cod::loot::ptr;
+	const std::uint64_t loot_base = cod::rd<std::uint64_t>(s.fn, s.ctx, s.base + cod::loot::ptr);
+	if (!cod::is_heap(loot_base)) return;
 	const float max_dist = static_cast<float>(zx::i_world_dist);
 
 	for (int i = 0; i < 4096; ++i) {
@@ -555,7 +635,8 @@ inline void render_world(const EspState& s, ImDrawList* dl)
 		const auto pos = cod::rd<cod::Vec3>(s.fn, s.ctx, entry + cod::loot::pos);
 		if (!cod::plausible_pos(pos)) continue;
 
-		const float dist = cod::dist_m(s.camera, pos);
+		const cod::Vec3& worg = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+		const float dist = cod::dist_m(worg, pos);
 		if (dist > max_dist) continue;
 
 		Vec2i screen{};
@@ -641,7 +722,8 @@ inline void render_entities(const EspState& s, ImDrawList* dl)
 		const auto pos = cod::rd<cod::Vec3>(s.fn, s.ctx, e + cod::entity::local_pos);
 		if (!cod::plausible_pos(pos)) continue;
 
-		const float dist = cod::dist_m(s.camera, pos);
+		const cod::Vec3& worg = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
+		const float dist = cod::dist_m(worg, pos);
 		if (dist > max_dist) continue;
 
 		Vec2i screen{};
@@ -682,18 +764,8 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 	int drawn = 0;
 	int active_count = 0;
-	int w2s_ok = 0, w2s_fail = 0;
 
 	const cod::Vec3& origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
-
-	// DEBUG: origin + axis info oben rechts
-	{
-		char dbg[128];
-		snprintf(dbg, sizeof(dbg), "origin=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)",
-			origin.x, origin.y, origin.z,
-			s.refdef.axis[0].x, s.refdef.axis[0].y, s.refdef.axis[0].z);
-		draw_text_shadow(dl, static_cast<float>(s.refdef.width) - 500.0f, 10.0f, IM_COL32(0, 255, 255, 255), dbg);
-	}
 
 	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
 		const auto& cp = g_players[slot];
@@ -712,8 +784,7 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		Vec2i screen_feet{}, screen_head{};
 		bool feet_ok = w2s_cam(s.refdef, origin, cp.pos, screen_feet);
 		bool head_ok = w2s_cam(s.refdef, origin, head_pos, screen_head);
-		if (!feet_ok || !head_ok) { ++w2s_fail; continue; }
-		++w2s_ok;
+		if (!feet_ok || !head_ok) continue;
 
 		// Box-Hoehe: abs()
 		float box_h = screen_feet.y - screen_head.y;
@@ -724,42 +795,69 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 		++drawn;
 
-		// IMMER: farbiger Punkt an Spielerposition (auch weit weg)
-		dl->AddCircleFilled(ImVec2(screen_feet.x, screen_feet.y), 4.0f, box_col);
-
-		// Distanz immer anzeigen
-		{
-			char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
-			draw_text_shadow(dl, screen_feet.x + 6.0f, screen_feet.y - 6.0f,
-				IM_COL32(200, 200, 200, 220), buf);
-		}
-
 		// Box nur wenn nah genug fuer > 2px
+		const float box_w = box_h * 0.42f;
+		const float box_cx = screen_head.x; // center x of box
+
 		if (box_h >= 2.0f) {
-			const float box_w = box_h * 0.42f;
 			const Box2D box = { screen_head.x - box_w * 0.5f, screen_head.y, box_w, box_h, true };
 			if (zx::b_esp_box) {
 				switch (zx::i_box_style) {
 					case 0: draw_box_2d(dl, box, box_col, zx::f_esp_thick); break;
-					default: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
+					case 1: draw_box_corner(dl, box, box_col, zx::f_esp_thick); break;
+					case 2: // filled + corner
+						dl->AddRectFilled(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h),
+							col4a(base_col, 0.12f), 1.0f);
+						draw_box_corner(dl, box, box_col, zx::f_esp_thick);
+						break;
+					case 3: // 3D box
+						draw_box_3d(dl, s.refdef, s.fn, s.ctx, s.bone_base,
+							slot, cp.pos, stance_height(0), box_col, zx::f_esp_thick);
+						break;
 				}
 			}
 
 			if (zx::b_esp_health) draw_healthbar(dl, box, cp.health, 150);
+
+			// --- free-position text (from drag offsets, normalized to box_h) ---
+			auto draw_offset_text = [&](const char* txt, ImU32 tc, float ox, float oy) {
+				const ImVec2 sz = ImGui::CalcTextSize(txt);
+				float tx = box_cx + ox * box_h - sz.x * 0.5f;
+				float ty = static_cast<float>(screen_head.y) + oy * box_h - sz.y * 0.5f;
+				draw_text_outline(dl, tx, ty, tc, txt);
+			};
+
+			if (zx::b_esp_name && cp.name[0])
+				draw_offset_text(cp.name, col4(zx::b_esp_name_col), zx::f_name_ox, zx::f_name_oy);
+			if (zx::b_esp_dist) {
+				char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
+				draw_offset_text(buf, IM_COL32(200, 200, 200, 230), zx::f_dist_ox, zx::f_dist_oy);
+			}
+		} else {
+			// far away: dot + distance
+			dl->AddCircleFilled(ImVec2(screen_feet.x, screen_feet.y), 3.0f, box_col);
+			if (zx::b_esp_dist) {
+				char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
+				draw_text_outline(dl, screen_feet.x + 5.0f, screen_feet.y - 5.0f,
+					IM_COL32(200, 200, 200, 220), buf);
+			}
+			if (zx::b_esp_name && cp.name[0]) {
+				draw_text_outline(dl, screen_feet.x + 5.0f, screen_feet.y + 7.0f,
+					col4(zx::b_esp_name_col), cp.name);
+			}
 		}
 
-		// Name unter dem Punkt
-		if (zx::b_esp_name && cp.name[0]) {
-			draw_text_shadow(dl, screen_feet.x + 6.0f, screen_feet.y + 6.0f,
-				col4(zx::b_esp_name_col), cp.name);
-		}
-
-		// --- snaplines ---
+		// --- snaplines with gradient fade ---
 		if (zx::b_esp_snap) {
-			dl->AddLine(
-				ImVec2(screen_cx, static_cast<float>(s.refdef.height)),
-				ImVec2(screen_feet.x, screen_feet.y),
-				col4(zx::b_esp_snap_col), 1.0f);
+			const ImU32 snap_top = col4a(zx::b_esp_snap_col, 0.8f);
+			const ImU32 snap_bot = col4a(zx::b_esp_snap_col, 0.08f);
+			const ImVec2 p1(screen_cx, static_cast<float>(s.refdef.height));
+			const ImVec2 p2(static_cast<float>(screen_feet.x), static_cast<float>(screen_feet.y));
+			// gradient via two triangles (bottom opaque, top transparent)
+			dl->AddLine(p1, p2, IM_COL32(0, 0, 0, 40), 2.0f); // shadow
+			dl->PathLineTo(p1);
+			dl->PathLineTo(p2);
+			dl->PathStroke(snap_top, 0, 1.0f);
 		}
 
 		// --- radar ---
@@ -770,12 +868,6 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		}
 	}
 
-	// debug unten
-	{
-		char buf[128];
-		snprintf(buf, sizeof(buf), "active=%d w2s_ok=%d w2s_fail=%d drawn=%d", active_count, w2s_ok, w2s_fail, drawn);
-		draw_text_shadow(dl, 10.0f, static_cast<float>(s.refdef.height) - 20.0f, IM_COL32(255, 255, 0, 255), buf);
-	}
 }
 
 // --- komplett-render: spieler + world ---

@@ -11,12 +11,36 @@
 #include <string>
 #include <thread>
 #include <atomic>
+#include <csignal>
+#include <cstdlib>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "vmm.lib")
 #pragma comment(lib, "leechcore.lib")
 #pragma comment(lib, "FTD3XX.lib")
+
+// Globaler Crash-Handler: zeigt MessageBox statt leise zu schliessen
+static LONG WINAPI CrashHandler(EXCEPTION_POINTERS* ep) {
+    char msg[256];
+    snprintf(msg, sizeof(msg),
+        "ZINTIX ist abgestuerzt.\n\nCode: 0x%08X\nAdresse: 0x%llX\n\nBitte melde das im Support.",
+        ep->ExceptionRecord->ExceptionCode,
+        (unsigned long long)ep->ExceptionRecord->ExceptionAddress);
+    MessageBoxA(nullptr, msg, "ZINTIX Crash", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+// Fängt abort()/terminate() ab — VMMDLL kann intern abort() aufrufen
+static void AbortHandler(int) {
+    MessageBoxA(nullptr, "ZINTIX: abort() wurde aufgerufen.\nVermutlich VMMDLL/LeechCore Fehler.\n\nBitte melde das im Support.",
+        "ZINTIX Crash (abort)", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    _exit(1);
+}
+static void TerminateHandler() {
+    MessageBoxA(nullptr, "ZINTIX: terminate() wurde aufgerufen.\n\nBitte melde das im Support.",
+        "ZINTIX Crash (terminate)", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    _exit(1);
+}
 
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -26,7 +50,14 @@
 #include "SDK/Entities.h"
 #include "ESP/EspMath.h"
 #include "ESP/Renderer.h"
+#include "ESP/OffsetSync.h"
 #include "Input/MakcuSimple.h"
+#include "ESP/AimDevice.h"
+#include "Config/ConfigIO.h"
+#include "Fonts/InterMediumData.h"
+#include "Resources/DllExtractor.h"
+#include "Config/LicenseCheck.h"
+#include "Config/CloudConfig.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -62,180 +93,490 @@ struct PlayerSnap {
     int health;
     char name[37];
     // Bones (vorberechnet im DMA-Thread)
-    cod::Vec3 bones[7]; // 0=pelvis,1=tummy,2=mid,3=chest,4=neck,5=head,6=helmet
+    // 0-6: spine (pelvis,tummy,mid,chest,neck,head,helmet)
+    // 7-9: left arm (shoulder,elbow,wrist)
+    // 10-12: right arm (shoulder,elbow,wrist)
+    // 13-15: left leg (hip,knee,ankle)
+    // 16-18: right leg (hip,knee,ankle)
+    static constexpr int BONE_COUNT = 19;
+    cod::Vec3 bones[BONE_COUNT];
     bool has_bones;
 };
 
+struct WorldItem {
+    cod::Vec3 pos;
+    float dist;
+    uint16_t item_id;
+    uint8_t type; // 0=loot, 1=buy station, 2=vehicle, 3=supply, 4=contract, 5=trap
+    char label[16];
+};
+
 struct FrameSnap {
-    PlayerSnap players[155];
+    PlayerSnap players[cod::kMaxSlots];
     int player_count;
+    // World ESP cache
+    static constexpr int MAX_WORLD = 256;
+    WorldItem world[MAX_WORLD];
+    int world_count;
+    // Camera
     cod::RefDef refdef;
     cod::Vec3 cam_pos;
     float cam_yaw;
     int local_idx, local_team;
     bool valid;
+    // Generation: hochgezählt pro DMA-Zyklus, damit der Render-Thread
+    // erkennt wann wirklich neue Daten da sind (für Velocity-Prediction)
+    uint32_t gen;
+    DWORD stamp;      // GetTickCount beim Schreiben dieses Snaps
 };
 
 static FrameSnap g_snap[2]{};
 static std::atomic<int> g_front{0};
 
+// --- Stale-Tracker: erkennt eingefrorene Slots (tot / nicht mehr gestreamt) ---
+// Zeitbasiert, nicht zyklusbasiert: bei schnellem DMA waeren 5 Zyklen unter
+// einer Sekunde — ein Camper wuerde verschwinden. 6 Sekunden Stillstand
+// nimmt Leichen raus und laesst jemanden, der eine Ecke haelt, stehen.
+struct StaleTracker {
+    cod::Vec3 last_pos{};
+    DWORD moved_at = 0;     // wann sich die Position zuletzt geaendert hat
+    bool seen = false;
+    static constexpr DWORD kStaleMs = 6000;
+    bool is_stale() const { return seen && (GetTickCount() - moved_at) > kStaleMs; }
+    void update(const cod::Vec3& pos) {
+        const float dx = pos.x - last_pos.x, dy = pos.y - last_pos.y, dz = pos.z - last_pos.z;
+        if (!seen || dx*dx + dy*dy + dz*dz > 1.0f) moved_at = GetTickCount();
+        last_pos = pos;
+        seen = true;
+    }
+    void reset() { seen = false; moved_at = 0; last_pos = {}; }
+};
+static StaleTracker g_stale[cod::kMaxSlots]{};
+
+// --- Velocity Prediction: extrapoliert Position zwischen DMA-Updates ---
+// WICHTIG: Geschwindigkeit nur bei NEUEM DMA-Snapshot (gen-Wechsel) berechnen.
+// Der Render-Thread laeuft ~500 FPS, der DMA-Thread vielleicht 5 — wer jeden
+// Render-Frame als Messpunkt nimmt, bekommt entweder 0 oder absurde Werte.
+struct PredictPlayer {
+    cod::Vec3 dma_pos{};      // Position aus dem letzten DMA-Snapshot
+    cod::Vec3 vel{};          // Units pro Sekunde
+    cod::Vec3 render_pos{}, render_head{};
+    DWORD dma_stamp = 0;      // wann dieser DMA-Snapshot geschrieben wurde
+    uint32_t seen_gen = 0;    // welche Generation wir zuletzt verarbeitet haben
+    bool active = false;
+};
+static PredictPlayer g_pred[cod::kMaxSlots]{};
+
+static void update_predictions(const FrameSnap& snap) {
+    const DWORD now = GetTickCount();
+    for (int i = 0; i < cod::kMaxSlots; ++i) {
+        const auto& pl = snap.players[i];
+        auto& pr = g_pred[i];
+        if (!pl.valid) { pr.active = false; pr.seen_gen = 0; continue; }
+
+        if (!pr.active) {
+            // Erstes Mal gesehen: Position uebernehmen, noch keine Geschwindigkeit
+            pr.dma_pos = pl.pos; pr.vel = {};
+            pr.dma_stamp = snap.stamp; pr.seen_gen = snap.gen; pr.active = true;
+        } else if (snap.gen != pr.seen_gen) {
+            // Neuer DMA-Snapshot: jetzt (und NUR jetzt) Geschwindigkeit messen
+            const float dt = (float)(snap.stamp - pr.dma_stamp) / 1000.0f;
+            if (dt > 0.005f && dt < 1.0f) {
+                cod::Vec3 v = { (pl.pos.x - pr.dma_pos.x) / dt,
+                                (pl.pos.y - pr.dma_pos.y) / dt,
+                                (pl.pos.z - pr.dma_pos.z) / dt };
+                // Teleport/Respawn abfangen: >1200 u/s ist kein Laufen
+                const float sp2 = v.x*v.x + v.y*v.y + v.z*v.z;
+                if (sp2 > 1200.0f*1200.0f) v = {};
+                // Leicht glaetten, damit ein Ausreisser nicht die Box wegschiesst
+                pr.vel.x = pr.vel.x * 0.4f + v.x * 0.6f;
+                pr.vel.y = pr.vel.y * 0.4f + v.y * 0.6f;
+                pr.vel.z = pr.vel.z * 0.4f + v.z * 0.6f;
+            } else {
+                pr.vel = {};
+            }
+            pr.dma_pos = pl.pos;
+            pr.dma_stamp = snap.stamp;
+            pr.seen_gen = snap.gen;
+        }
+
+        // Jeden Render-Frame: vom letzten DMA-Stand aus vorwaerts rechnen
+        float ahead = (float)(now - pr.dma_stamp) / 1000.0f;
+        if (ahead < 0.0f) ahead = 0.0f;
+        if (ahead > 0.4f) ahead = 0.4f; // nie weiter als 400ms raten
+        pr.render_pos = { pr.dma_pos.x + pr.vel.x * ahead,
+                          pr.dma_pos.y + pr.vel.y * ahead,
+                          pr.dma_pos.z + pr.vel.z * ahead };
+        pr.render_head = { pr.render_pos.x, pr.render_pos.y, pr.render_pos.z + 70.0f };
+    }
+}
+
+// Distance-based alpha: 100% bis 70% der max-dist, dann linear fade auf 0%
+inline float dist_alpha(float dist, float max_dist) {
+    if (dist < max_dist * 0.7f) return 1.0f;
+    return 1.0f - (dist - max_dist * 0.7f) / (max_dist * 0.3f);
+}
+
+inline ImU32 apply_alpha(ImU32 col, float a) {
+    if (a >= 1.0f) return col;
+    int alpha = (int)((float)((col >> 24) & 0xFF) * a);
+    return (col & 0x00FFFFFF) | ((ImU32)(alpha < 0 ? 0 : (alpha > 255 ? 255 : alpha)) << 24);
+}
+
 // ===== DMA THREAD =====
+// SEH-safe DMA read wrapper — fängt ALLE Crashes im DMA-Zyklus ab
+static int __declspec(noinline) safe_dma_read(void* ctx, std::uint64_t addr, void* dst, std::size_t size)
+{
+    __try {
+        return dma_read(ctx, addr, dst, size) ? 1 : 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        memset(dst, 0, size);
+        return 0;
+    }
+}
+
+// Wrapper ReadFn die niemals crasht
+static bool safe_read(void* ctx, std::uint64_t addr, void* dst, std::size_t size)
+{
+    return safe_dma_read(ctx, addr, dst, size) != 0;
+}
+
+// SEH-safe Scatter wrapper — VMMDLL_Scatter kann crashen bei ungültigen Adressen
+static int __declspec(noinline) safe_scatter_execute(VMMDLL_SCATTER_HANDLE h)
+{
+    __try {
+        VMMDLL_Scatter_ExecuteRead(h);
+        return 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH in Scatter_ExecuteRead (0x%08X)\n", GetExceptionCode());
+        return 0;
+    }
+}
+
+static void __declspec(noinline) safe_scatter_close(VMMDLL_SCATTER_HANDLE h)
+{
+    __try {
+        VMMDLL_Scatter_CloseHandle(h);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH in Scatter_Close (0x%08X)\n", GetExceptionCode());
+    }
+}
+
+static VMMDLL_SCATTER_HANDLE __declspec(noinline) safe_scatter_init()
+{
+    __try {
+        return VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH in Scatter_Initialize (0x%08X)\n", GetExceptionCode());
+        return nullptr;
+    }
+}
+
+static void __declspec(noinline) safe_scatter_prep(VMMDLL_SCATTER_HANDLE h, uint64_t addr, DWORD sz, PBYTE dst)
+{
+    __try {
+        VMMDLL_Scatter_PrepareEx(h, addr, sz, dst, nullptr);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        // PrepareEx crashed — skip this entry silently
+    }
+}
+
+// File-based DMA logger — global damit kein C++ Objekt in der Funktion
+static FILE* g_dlog = nullptr;
+static void DL(const char* s) {
+    if (g_dlog) { fprintf(g_dlog, "%s\n", s); fflush(g_dlog); }
+    printf("%s\n", s);
+}
+
 static void dma_thread_fn()
 {
     printf("[DMA-Thread] Gestartet\n");
+    fopen_s(&g_dlog, "zintix_dma.log", "w");
+    DL("[DMA] loop start");
+    DL("[DMA] declaring vars...");
     std::uint64_t ci = 0, cb = 0;
     DWORD last_decrypt = 0;
+    int cycle = 0;
+    uint32_t g_dma_gen = 0;
+    DWORD cycle_ms_sum = 0, last_perf_log = GetTickCount();
+    int cycle_ms_n = 0;
+    DL("[DMA] entering while loop...");
 
     while (g_running) {
+        const DWORD cycle_start = GetTickCount();
+        if (cycle < 5) {
+            char buf[64]; snprintf(buf, sizeof(buf), "[DMA] cycle %d start", cycle);
+            DL(buf);
+        }
         int back = 1 - g_front.load(std::memory_order_acquire);
         auto& snap = g_snap[back];
         snap.valid = false;
         DWORD now = GetTickCount();
 
-        // Decrypt (alle 500ms)
-        if (now - last_decrypt > 500 || !ci) {
-            ci = cod::decrypt_client_info(dma_read, nullptr, g_base, g_peb);
+        // Decrypt (alle 2s reicht — ci/cb ändern sich selten)
+        if (now - last_decrypt > 2000 || !ci) {
+            if (cycle < 5) DL("[DMA]  decrypt_client_info...");
+            ci = cod::decrypt_client_info(safe_read, nullptr, g_base, g_peb);
             if (cod::is_heap(ci)) {
-                cb = cod::decrypt_client_base(dma_read, nullptr, g_base, g_peb, ci);
-                last_decrypt = now;
+                if (cycle < 5) DL("[DMA]  decrypt_client_base...");
+                cb = cod::decrypt_client_base(safe_read, nullptr, g_base, g_peb, ci);
             }
+            last_decrypt = now;
+            if (cycle < 5) { char b[80]; snprintf(b,sizeof(b),"[DMA]  ci=0x%llX cb=0x%llX",(unsigned long long)ci,(unsigned long long)cb); DL(b); }
         }
-        if (!cod::is_heap(ci) || !cod::is_heap(cb)) { Sleep(10); continue; }
-
-        // RefDef + Camera ATOMAR: beide aus dem gleichen Struct = kein Frame-Mismatch.
-        // RefDef.vieworg (0x18) liegt im gleichen Read wie axis (0x24) — wenn plausibel, benutzen.
-        // Fallback: camera_base (separater Read, kann 1 Frame hinterherhaengen).
-        auto rp = cod::get_refdef_ptr(dma_read, nullptr, g_base);
+        if (!cod::is_heap(ci) || !cod::is_heap(cb)) { if(cycle<5) DL("[DMA]  ci/cb invalid, skip"); Sleep(10); ++cycle; continue; }
+        if (cycle < 5) DL("[DMA]  refdef+cam...");
+        // RefDef + Camera ATOMAR: vieworg (0x18) im gleichen Read wie axis (0x24).
+        // Wenn vieworg plausibel -> kein Frame-Mismatch zwischen Camera und Achsen.
+        auto rp = cod::get_refdef_ptr(safe_read, nullptr, g_base);
         snap.cam_pos = {}; snap.cam_yaw = 0;
         if (cod::is_heap(rp)) {
-            auto rd = cod::rd<cod::RefDef>(dma_read, nullptr, rp);
+            auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
             if (rd.width > 0 && rd.height > 0) {
                 snap.refdef = rd;
-                // vieworg atomar mit axes gelesen — bevorzugt wenn plausibel
+                // vieworg atomar mit axes — bevorzugt wenn plausibel
                 if (cod::plausible_pos(rd.vieworg) &&
                     std::fabs(rd.vieworg.x) < 1e6f && std::fabs(rd.vieworg.y) < 1e6f && std::fabs(rd.vieworg.z) < 1e6f)
                     snap.cam_pos = rd.vieworg;
             }
         }
-        // Fallback: camera_base (separater Pointer, kann aus anderem Frame sein)
-        if (!cod::plausible_pos(snap.cam_pos)) {
-            auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
-            if (camBase != 0 && cod::is_heap(camBase)) {
-                auto cam = cod::rd<cod::Vec3>(dma_read, nullptr, camBase + cod::camera::pos);
+        // Fallback: camera_base (separater Read, kann aus anderem Frame sein)
+        auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
+        if (camBase != 0 && cod::is_heap(camBase)) {
+            if (!cod::plausible_pos(snap.cam_pos)) {
+                auto cam = cod::rd<cod::Vec3>(safe_read, nullptr, camBase + cod::camera::pos);
                 if (cod::plausible_pos(cam)) snap.cam_pos = cam;
             }
-        }
-        // Yaw fuer Radar (braucht camera_base, nicht kritisch fuer ESP)
-        {
-            auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
-            if (camBase != 0 && cod::is_heap(camBase))
-                snap.cam_yaw = cod::rd<cod::Vec2>(dma_read, nullptr, camBase + cod::camera::angles).y;
+            snap.cam_yaw = cod::rd<cod::Vec2>(safe_read, nullptr, camBase + cod::camera::angles).y;
         }
 
-        // Local
-        snap.local_idx = cod::read_local_index(dma_read, nullptr, ci);
+        if (cycle < 5) DL("[DMA]  local...");
+        snap.local_idx = cod::read_local_index(safe_read, nullptr, ci);
         snap.local_team = 0;
-        if (snap.local_idx >= 0 && snap.local_idx < 155) {
+        if (snap.local_idx >= 0 && snap.local_idx < cod::kMaxSlots) {
             auto lp = cb + (std::uint64_t)snap.local_idx * cod::player::size;
-            snap.local_team = cod::rd<std::uint8_t>(dma_read, nullptr, lp + cod::player::team);
+            snap.local_team = cod::rd<std::uint8_t>(safe_read, nullptr, lp + cod::player::team);
             if (!cod::plausible_pos(snap.cam_pos)) {
-                auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, lp + cod::player::pos);
+                auto pp = cod::rd<std::uint64_t>(safe_read, nullptr, lp + cod::player::pos);
                 if (cod::is_heap(pp)) {
-                    auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
+                    auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, pp + cod::player::pos_data);
                     if (cod::plausible_pos(pos)) { pos.z += 60.0f; snap.cam_pos = pos; }
                 }
             }
         }
 
-        // Bone base (decrypt, cached mit ci/cb)
-        auto bone_base = cod::decrypt_bone_base(dma_read, nullptr, g_base, g_peb);
+        // bone_base und name_array werden nicht mehr gelesen: Bone-Indices sind
+        // verschluesselt (ungeknackt) und der name_index-Offset stimmt nicht.
+        // Beides pro Zyklus zu lesen hat nur DMA-Zeit gekostet.
 
-        // Name array
-        auto na_base = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::name_array::ptr);
-
-        // Spieler
+        if (cycle < 5) DL("[DMA]  scatter1...");
+        // === Spieler (Scatter-Read: 2 Batches statt ~3000 einzelne Reads) ===
         snap.player_count = 0;
-        for (int i = 0; i < 155; ++i) {
-            auto& pl = snap.players[i];
-            pl.valid = false;
+
+        // --- Phase 1: valid + team + pos_ptr fuer alle Slots in einem Scatter ---
+        struct SlotData { uint8_t valid; uint8_t team; uint64_t pos_ptr; };
+        SlotData slots[cod::kMaxSlots] = {};
+
+        // team und pos-Zeiger liegen dicht beieinander (0x88C / 0x8B0): als ein
+        // Block lesen statt als zwei Eintraege halbiert die Scatter-Eintraege.
+        // Die Offsets sind zur Laufzeit aenderbar (Autoupdate), daher kein constexpr.
+        constexpr size_t kTeamPosCap = 256;
+        const size_t teampos_len = (cod::player::pos > cod::player::team &&
+                                    cod::player::pos - cod::player::team + 8 <= kTeamPosCap)
+                                 ? (size_t)(cod::player::pos - cod::player::team) + 8 : 0;
+        const size_t pos_in_block = teampos_len ? (size_t)(cod::player::pos - cod::player::team) : 0;
+        static uint8_t teampos[cod::kMaxSlots][kTeamPosCap];
+        memset(teampos, 0, sizeof(teampos));
+
+        auto scatter1 = safe_scatter_init();
+        if (scatter1) {
+            for (int i = 0; i < cod::kMaxSlots; ++i) {
+                if (i == snap.local_idx) continue;
+                auto pa = cb + (std::uint64_t)i * cod::player::size;
+                safe_scatter_prep(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid);
+                if (teampos_len) {
+                    safe_scatter_prep(scatter1, pa + cod::player::team, (DWORD)teampos_len, (PBYTE)teampos[i]);
+                } else { // Offsets passen nicht zusammen: getrennt lesen
+                    safe_scatter_prep(scatter1, pa + cod::player::team, 1, (PBYTE)&slots[i].team);
+                    safe_scatter_prep(scatter1, pa + cod::player::pos, 8, (PBYTE)&slots[i].pos_ptr);
+                }
+            }
+            safe_scatter_execute(scatter1);
+            safe_scatter_close(scatter1);
+            if (teampos_len) {
+                for (int i = 0; i < cod::kMaxSlots; ++i) {
+                    slots[i].team = teampos[i][0];
+                    memcpy(&slots[i].pos_ptr, &teampos[i][pos_in_block], 8);
+                }
+            }
+        }
+
+        // --- Phase 2: Positionen der gueltigen Spieler ---
+        struct ValidSlot { int idx; uint64_t pa; uint64_t pos_ptr; };
+        ValidSlot valid_slots[cod::kMaxSlots];
+        int valid_count = 0;
+
+        int total_valid = 0, filtered_team = 0, filtered_pos = 0;
+        for (int i = 0; i < cod::kMaxSlots; ++i) {
+            snap.players[i].valid = false;
+            if (!slots[i].valid) g_stale[i].reset(); // ungültige Slots resetten
             if (i == snap.local_idx) continue;
+            if (!slots[i].valid) continue;
+            total_valid++;
+            if (slots[i].team == snap.local_team && slots[i].team != 0 && zx::b_ignore_team) { filtered_team++; continue; }
+            if (!cod::is_heap(slots[i].pos_ptr)) { filtered_pos++; continue; }
+            valid_slots[valid_count++] = { i, cb + (std::uint64_t)i * cod::player::size, slots[i].pos_ptr };
+        }
+        if (cycle < 5) {
+            char fb[128]; snprintf(fb,sizeof(fb),"[DMA]  slots: total_valid=%d team_filtered=%d bad_pos=%d passed=%d local_team=%d",
+                total_valid, filtered_team, filtered_pos, valid_count, snap.local_team);
+            DL(fb);
+        }
 
-            auto pa = cb + (std::uint64_t)i * cod::player::size;
-            if (!cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::valid)) continue;
+        // Scatter2: nur die Positionen der gueltigen Spieler
+        cod::Vec3 pos_buf[cod::kMaxSlots] = {};
+        auto scatter2 = safe_scatter_init();
+        if (scatter2) {
+            for (int v = 0; v < valid_count; ++v) {
+                auto& vs = valid_slots[v];
+                safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&pos_buf[vs.idx]);
+            }
+            safe_scatter_execute(scatter2);
+            safe_scatter_close(scatter2);
+        }
 
-            int team = cod::rd<std::uint8_t>(dma_read, nullptr, pa + cod::player::team);
-            if (team == snap.local_team && team != 0 && zx::b_ignore_team) continue;
-
-            auto pp = cod::rd<std::uint64_t>(dma_read, nullptr, pa + cod::player::pos);
-            if (!cod::is_heap(pp)) continue;
-            auto pos = cod::rd<cod::Vec3>(dma_read, nullptr, pp + cod::player::pos_data);
-            if (!cod::plausible_pos(pos)) continue;
-
-            float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, pos) : 0;
-            if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
+        // --- Ergebnis zusammenbauen ---
+        int dbg_bad_pos = 0, dbg_dead = 0, dbg_far = 0;
+        for (int v = 0; v < valid_count; ++v) {
+            const int i = valid_slots[v].idx;
+            auto& pl = snap.players[i];
+            const cod::Vec3& p = pos_buf[i];
+            if (cycle < 2 && v < 3) {
+                char pb[160]; snprintf(pb,sizeof(pb),"[DMA]  raw[%d] pos=(%.1f,%.1f,%.1f) posptr=0x%llX",
+                    i, p.x, p.y, p.z, (unsigned long long)valid_slots[v].pos_ptr);
+                DL(pb);
+            }
+            if (!cod::plausible_pos(p)) { dbg_bad_pos++; continue; }
+            // Stale-Check: Position eingefroren = tot oder vom Server nicht mehr gestreamt
+            g_stale[i].update(p);
+            if (g_stale[i].is_stale()) { dbg_dead++; continue; }
+            const float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, p) : 0;
+            if (dist > (float)zx::i_espdist || dist < 1.0f) { dbg_far++; continue; }
 
             pl.valid = true;
-            pl.team = team;
-            pl.pos = pos;
-            pl.head_pos = { pos.x, pos.y, pos.z + 70.0f };
+            pl.team = slots[i].team;
+            pl.pos = p;
+            pl.head_pos = { p.x, p.y, p.z + 70.0f };
             pl.dist = dist;
-            pl.health = 150;
-            pl.name[0] = '\0';
-
-            // Health + Name aus name_array
-            if (cod::is_heap(na_base)) {
-                auto ni = cod::rd<std::int32_t>(dma_read, nullptr, pa + cod::player::name_index);
-                if (ni >= 0 && ni < 1000) {
-                    auto ne = na_base + (std::uint64_t)ni * cod::name_array::size;
-                    int hp = cod::rd<std::int32_t>(dma_read, nullptr, ne + cod::name_array::entry_health);
-                    if (hp > 0 && hp <= 250) pl.health = hp;
-                    dma_read(nullptr, ne + cod::name_array::entry_name, pl.name, 36);
-                    pl.name[36] = '\0';
-                    for (int c = 0; pl.name[c]; ++c)
-                        if (pl.name[c] < 32 || pl.name[c] > 126) { pl.name[c] = '\0'; break; }
-                }
-            }
-
-            // Bones lesen (7 Knochen: pelvis bis helmet)
-            pl.has_bones = false;
-            if (cod::is_heap(bone_base)) {
-                // bone_base ist in clientInfo, zeigt auf DObj-Array
-                // bone_ptr = bone_base + slot * bone::size
-                auto bp = bone_base + (std::uint64_t)i * cod::bone::size;
-                if (cod::is_heap(bp)) {
-                    auto mtx = cod::rd<std::uint64_t>(dma_read, nullptr, bp + cod::bone::offset);
-                    if (cod::is_heap(mtx)) {
-                        static const int bone_ids[] = {
-                            cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
-                            cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet
-                        };
-                        bool any = false;
-                        for (int b = 0; b < 7; ++b) {
-                            auto entry = mtx + (std::uint64_t)bone_ids[b] * 0x20;
-                            float bx = cod::rd<float>(dma_read, nullptr, entry + 0x0C);
-                            float by = cod::rd<float>(dma_read, nullptr, entry + 0x1C);
-                            float bz = cod::rd<float>(dma_read, nullptr, entry + 0x2C);
-                            if (std::fabs(bx) < 200 && std::fabs(by) < 200 && std::fabs(bz) < 200) {
-                                pl.bones[b] = { pos.x + bx, pos.y + by, pos.z + bz };
-                                any = true;
-                            } else {
-                                // fallback: interpoliere aus pos
-                                float frac[] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.7f, 0.9f, 1.0f };
-                                pl.bones[b] = { pos.x, pos.y, pos.z + 70.0f * frac[b] };
-                            }
-                        }
-                        pl.has_bones = any;
-                        if (any) pl.head_pos = pl.bones[5]; // head bone als head_pos
-                    }
-                }
-            }
-
+            pl.health = 150;   // ohne name_array kein echter Wert
+            pl.name[0] = '\0'; // dito
+            pl.has_bones = false; // Bone-Matrix verschluesselt, Aimbot nutzt Z-Fallback
             ++snap.player_count;
         }
 
+        // --- World ESP: nur alle 500ms refreshen (teuer: 6000+ reads) ---
+        static DWORD last_world_read = 0;
+        static WorldItem world_cache[FrameSnap::MAX_WORLD]{};
+        static int world_cache_count = 0;
+        const DWORD now_dma = GetTickCount();
+        const bool world_refresh = (now_dma - last_world_read >= 500);
+
+        if (world_refresh && zx::b_world && snap.valid) {
+            last_world_read = now_dma;
+            world_cache_count = 0;
+            const cod::Vec3& worg = snap.cam_pos;
+            const float max_wd = (float)zx::i_world_dist;
+
+            // Loot-Array lesen (batch: gueltige Items sammeln, dann Positionen lesen)
+            const uint64_t loot_base = cod::rd<uint64_t>(safe_read, nullptr, g_base + cod::loot::ptr);
+            if (cod::is_heap(loot_base)) {
+                for (int li = 0; li < 4096 && world_cache_count < FrameSnap::MAX_WORLD; ++li) {
+                    const uint64_t entry = loot_base + (uint64_t)li * cod::loot::size;
+                    const auto v1 = cod::rd<uint8_t>(safe_read, nullptr, entry + cod::loot::valid1);
+                    const auto v2 = cod::rd<uint8_t>(safe_read, nullptr, entry + cod::loot::valid2);
+                    if (!v1 && !v2) continue;
+                    const auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, entry + cod::loot::pos);
+                    if (!cod::plausible_pos(pos)) continue;
+                    const float dist = cod::dist_m(worg, pos);
+                    if (dist > max_wd) continue;
+                    const auto iid = cod::rd<uint16_t>(safe_read, nullptr, entry + 0x240);
+                    auto& w = world_cache[world_cache_count];
+                    w.pos = pos; w.dist = dist; w.item_id = iid; w.type = 0;
+                    if (iid >= 100)      { strncpy(w.label, "Weapon", 15); if (!zx::b_w_weapons) continue; }
+                    else if (iid >= 51 && iid <= 70)  { strncpy(w.label, "Ammo", 15);   if (!zx::b_w_ammo) continue; }
+                    else if (iid >= 71 && iid <= 80)  { strncpy(w.label, "Cash", 15);   if (!zx::b_w_cash) continue; }
+                    else if (iid >= 1 && iid <= 10)   { strncpy(w.label, "Plates", 15); if (!zx::b_w_plates) continue; }
+                    else if (iid >= 11 && iid <= 15)  { strncpy(w.label, "Self-Rev", 15); if (!zx::b_w_selfrevive) continue; }
+                    else if (iid >= 16 && iid <= 20)  { strncpy(w.label, "Gas Mask", 15); if (!zx::b_w_gasmask) continue; }
+                    else if (iid >= 21 && iid <= 50)  { strncpy(w.label, "Killstreak", 15); if (!zx::b_w_killstreaks) continue; }
+                    else { strncpy(w.label, "Loot", 15); if (!zx::b_w_crates) continue; }
+                    ++world_cache_count;
+                }
+            }
+
+            // Entities (buy stations, vehicles, contracts, traps)
+            for (int ei = 0; ei < 2048 && world_cache_count < FrameSnap::MAX_WORLD; ++ei) {
+                const uint64_t e = g_base + cod::entity::predictedPlayerEntity + (uint64_t)ei * cod::entity::size;
+                const auto ev = cod::rd<uint8_t>(safe_read, nullptr, e + cod::entity::local_valid);
+                if (!ev) continue;
+                const auto et = cod::rd<uint16_t>(safe_read, nullptr, e + cod::entity::nextState_eType);
+                uint8_t wt; const char* wl; bool wen;
+                switch (et) {
+                    case 4:  wt = 1; wl = "Buy Station"; wen = zx::b_w_buystation; break;
+                    case 5:  wt = 2; wl = "Vehicle";     wen = zx::b_w_vehicles;    break;
+                    case 12: wt = 4; wl = "Contract";    wen = zx::b_w_contracts;   break;
+                    case 14: wt = 5; wl = "Trap";        wen = zx::b_w_traps;       break;
+                    default: continue;
+                }
+                if (!wen) continue;
+                const auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, e + cod::entity::local_pos);
+                if (!cod::plausible_pos(pos)) continue;
+                const float dist = cod::dist_m(worg, pos);
+                if (dist > max_wd) continue;
+                auto& w = world_cache[world_cache_count];
+                w.pos = pos; w.dist = dist; w.item_id = 0; w.type = wt;
+                strncpy(w.label, wl, 15); w.label[15] = '\0';
+                ++world_cache_count;
+            }
+        }
+        // Immer: cache in snap kopieren (auch wenn kein refresh — dann letzten Stand behalten)
+        snap.world_count = world_cache_count;
+        if (world_cache_count > 0)
+            memcpy(snap.world, world_cache, sizeof(WorldItem) * world_cache_count);
+
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
+        if (cycle < 5) {
+            char vb[200]; snprintf(vb,sizeof(vb),"[DMA]  valid=%d cam=(%.0f,%.0f,%.0f) refdef=%dx%d slots=%d players=%d (bad_pos=%d dead=%d far=%d)",
+                snap.valid, snap.cam_pos.x, snap.cam_pos.y, snap.cam_pos.z,
+                snap.refdef.width, snap.refdef.height, valid_count, snap.player_count, dbg_bad_pos, dbg_dead, dbg_far);
+            DL(vb);
+        }
+        // Generation + Zeitstempel: der Render-Thread erkennt daran neue Daten
+        snap.gen = ++g_dma_gen;
+        snap.stamp = GetTickCount();
         g_front.store(back, std::memory_order_release);
+
+        // Zyklus-Dauer messen — das sagt uns ob ESP ruckelt weil DMA zu langsam ist
+        {
+            const DWORD dur = snap.stamp - cycle_start;
+            cycle_ms_sum += dur; ++cycle_ms_n;
+            if (snap.stamp - last_perf_log > 3000) {
+                last_perf_log = snap.stamp;
+                char pb[128];
+                snprintf(pb, sizeof(pb), "[DMA] Zyklus: %lu ms im Schnitt (%.1f Hz), %d Spieler",
+                    (unsigned long)(cycle_ms_sum / (cycle_ms_n ? cycle_ms_n : 1)),
+                    1000.0f / (float)(cycle_ms_sum / (cycle_ms_n ? cycle_ms_n : 1) + 1),
+                    snap.player_count);
+                printf("%s\n", pb);
+                if (g_dlog) { fprintf(g_dlog, "%s\n", pb); fflush(g_dlog); }
+                cycle_ms_sum = 0; cycle_ms_n = 0;
+            }
+        }
+        if (cycle < 5) DL("[DMA]  cycle done");
+        ++cycle;
+        Sleep(1); // DMA-Thread pacing: verhindert 100% CPU, ~1ms reicht
     }
+    if (g_dlog) fclose(g_dlog);
 }
 
 // ===== AIMBOT =====
@@ -256,7 +597,9 @@ static void do_aimbot(const FrameSnap& snap)
 
     const float cx = (float)esp::g_overlay_w * 0.5f;
     const float cy = (float)esp::g_overlay_h * 0.5f;
-    const float fov_px = (float)zx::i_aim_fov / 360.0f * (float)esp::g_overlay_w;
+    // FOV korrekt: aim_fov relativ zum Spiel-FOV
+    const float screen_fov = (snap.refdef.fov.x > 0.01f) ? atanf(snap.refdef.fov.x) * 2.0f * 57.2957795f : 90.0f;
+    const float fov_px = ((float)zx::i_aim_fov / screen_fov) * ((float)esp::g_overlay_w * 0.5f);
 
     // Bone-Index: 5=head, 4=neck, 3=chest, 0=pelvis
     int bone_snap_idx = 5; // head default
@@ -271,8 +614,9 @@ static void do_aimbot(const FrameSnap& snap)
 
     float best_d2c = 1e9f;
     float best_sx = 0, best_sy = 0;
+    int best_idx = -1;
 
-    for (int i = 0; i < 155; ++i) {
+    for (int i = 0; i < cod::kMaxSlots; ++i) {
         const auto& pl = snap.players[i];
         if (!pl.valid) continue;
 
@@ -288,29 +632,36 @@ static void do_aimbot(const FrameSnap& snap)
         best_d2c = d2c;
         best_sx = sp.x;
         best_sy = sp.y;
+        best_idx = i;
     }
+    if (best_idx < 0) return;
 
     if (best_d2c > fov_px) return;
+
+    // Reaktionszeit: warte bevor Aim startet
+    auto& wp = zx::active_wp();
+    static DWORD aim_start_time = 0;
+    static int last_target = -1;
+    if (best_idx != last_target) { aim_start_time = GetTickCount(); last_target = best_idx; }
+    if (wp.reaction > 0 && (GetTickCount() - aim_start_time) < (DWORD)wp.reaction) return;
 
     float dx = best_sx - cx;
     float dy = best_sy - cy;
 
-    float speed = (float)zx::i_aimspeed * 0.01f;
-    float smooth = (float)zx::i_smooth * 0.01f;
+    float speed = (float)wp.speed * 0.01f;
+    float smooth = (float)wp.smooth * 0.01f;
     float d = std::sqrt(dx*dx + dy*dy);
     float scale = speed / (1.0f + d * smooth * 0.05f);
+    // Sensi-Faktor: skaliert Aimbot-Bewegung an Game-Sensitivitaet
+    scale *= zx::f_sens_factor;
     dx *= scale;
     dy *= scale;
 
     if (std::fabs(dx) > 0.1f || std::fabs(dy) > 0.1f) {
-        if (makcu::g_connected) {
-            // Makcu Controller-FW: Pixel-Delta in Zaehler umrechnen + senden
-            float strength = (float)zx::i_aimspeed * 0.02f; // aim speed als strength
-            int cx_m, cy_m;
-            makcu::pixel_to_counts(dx, dy, strength, cx_m, cy_m);
-            if (cx_m != 0 || cy_m != 0) makcu::move(cx_m, cy_m);
+        if (zx::i_aimdev != 4 && aim::send_move(dx, dy)) {
+            // Gesendet ueber aim::send_move (KMBox/Makcu/Arduino/Controller)
         } else {
-            // Fallback: SendInput (nur wenn Maus auf gleichem PC)
+            // Fallback: SendInput
             INPUT inp{};
             inp.type = INPUT_MOUSE;
             inp.mi.dx = (LONG)dx;
@@ -324,50 +675,173 @@ static void do_aimbot(const FrameSnap& snap)
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (ImGui_ImplWin32_WndProcHandler(h, m, w, l)) return 0;
-    if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (m == WM_DESTROY) {
+        // Log WARUM das Fenster zerstört wird
+        FILE* wlog = nullptr; fopen_s(&wlog, "zintix_wndproc.log", "a");
+        if (wlog) { fprintf(wlog, "WM_DESTROY received! hwnd=0x%llX\n", (unsigned long long)h); fflush(wlog); fclose(wlog); }
+        printf("[WND] WM_DESTROY received!\n");
+        PostQuitMessage(0); return 0;
+    }
+    if (m == WM_CLOSE) {
+        // Jemand versucht das Fenster zu schließen — IGNORIEREN
+        FILE* wlog = nullptr; fopen_s(&wlog, "zintix_wndproc.log", "a");
+        if (wlog) { fprintf(wlog, "WM_CLOSE BLOCKED! hwnd=0x%llX\n", (unsigned long long)h); fflush(wlog); fclose(wlog); }
+        printf("[WND] WM_CLOSE blocked!\n");
+        return 0; // NICHT an DefWindowProc weiterleiten (die ruft DestroyWindow auf)
+    }
     if (m == WM_NCHITTEST) return g_menu ? HTCLIENT : HTTRANSPARENT;
     return DefWindowProcW(h, m, w, l);
 }
 
 int main(int, char**)
 {
+    SetUnhandledExceptionFilter(CrashHandler);
+    signal(SIGABRT, AbortHandler);
+    std::set_terminate(TerminateHandler);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG); // keine CRT-MessageBox
     AllocConsole();
     FILE* f = nullptr; freopen_s(&f, "CONOUT$", "w", stdout);
-    printf("=== ZINTIX COD ===\n");
+    // Crash-Log: schreibt nach JEDEM Step, damit wir die letzte Zeile vor dem Crash sehen
+    FILE* clog = nullptr; fopen_s(&clog, "zintix_crash.log", "w");
+    auto L = [&clog](const char* step) {
+        if (clog) { fprintf(clog, "%s\n", step); fflush(clog); }
+        printf("%s\n", step);
+    };
+    L("=== ZINTIX COD ===");
+    L("[STEP] dllextract...");
+    dllextract::extract_all();
+    L("[STEP] config::load_all...");
+    config::load_all();
     zx::i_dma_state = 0; zx::i_aimdev_state = 0;
 
-    g_screen_w = GetSystemMetrics(SM_CXSCREEN);
-    g_screen_h = GetSystemMetrics(SM_CYSCREEN);
-    int sx = 0, sy = 0;
-    if (GetSystemMetrics(SM_CMONITORS) > 1) { sx = g_screen_w; g_screen_w = 1920; g_screen_h = 1080; }
-    printf("[MONITOR] %dx%d at (%d,%d)\n", g_screen_w, g_screen_h, sx, sy);
+    // Monitore erkennen
+    struct MonInfo { int x, y, w, h; char name[32]; };
+    static MonInfo g_monitors[8] = {};
+    static int g_mon_count = 0;
+    {
+        struct EnumCtx { MonInfo* m; int* n; };
+        EnumCtx ectx = { g_monitors, &g_mon_count };
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* ctx = (EnumCtx*)lp;
+            if (*ctx->n >= 8) return TRUE;
+            MONITORINFOEXA mi{}; mi.cbSize = sizeof(mi);
+            GetMonitorInfoA(hm, &mi);
+            auto& m = ctx->m[*ctx->n];
+            m.x = mi.rcMonitor.left; m.y = mi.rcMonitor.top;
+            m.w = mi.rcMonitor.right - mi.rcMonitor.left;
+            m.h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+            snprintf(m.name, sizeof(m.name), "Monitor %d (%dx%d)", *ctx->n + 1, m.w, m.h);
+            (*ctx->n)++;
+            return TRUE;
+        }, (LPARAM)&ectx);
+        // Monitor-Namen ins Menu uebernehmen
+        static char mon_names_buf[8][32] = {};
+        static const char* mon_name_ptrs[8] = {};
+        for (int i = 0; i < g_mon_count && i < 8; i++) {
+            strncpy_s(mon_names_buf[i], g_monitors[i].name, 31);
+            mon_name_ptrs[i] = mon_names_buf[i];
+        }
+        // zx menu items updaten
+        for (int i = 0; i < g_mon_count && i < 8; i++)
+            zx::i_overlay_monitor_items_dyn[i] = mon_name_ptrs[i];
+        zx::i_overlay_monitor_count = g_mon_count;
+    }
+    // Gewaehlten Monitor benutzen (aus Config oder Default 2. Monitor)
+    int mon_idx = zx::i_overlay_monitor;
+    if (mon_idx < 0 || mon_idx >= g_mon_count) mon_idx = (g_mon_count > 1) ? 1 : 0;
+    int sx = g_monitors[mon_idx].x;
+    int sy = g_monitors[mon_idx].y;
+    g_screen_w = g_monitors[mon_idx].w;
+    g_screen_h = g_monitors[mon_idx].h;
+    printf("[MONITOR] %d Monitor(e) erkannt\n", g_mon_count);
+    for (int i = 0; i < g_mon_count; i++)
+        printf("[MONITOR]   %s at (%d,%d)%s\n", g_monitors[i].name, g_monitors[i].x, g_monitors[i].y, i == mon_idx ? " <-- OVERLAY" : "");
+    printf("[MONITOR] Overlay: %dx%d at (%d,%d)\n", g_screen_w, g_screen_h, sx, sy);
 
-    printf("[DMA] Verbinde...\n");
+    // Lizenz-Check (ohne gueltigen Key kein Start)
+    L("[STEP] license::verify...");
+    if (!license::verify()) {
+        printf("\n========================================\n");
+        printf("  LIZENZ UNGUELTIG: %s\n", license::g_status);
+        printf("========================================\n");
+        printf("\nDruecke ENTER zum Beenden...\n");
+        getchar();
+        return 1;
+    }
+    printf("[LICENSE] %s\n", license::g_status);
+    zx::g_license_valid = true;
+    strncpy_s(zx::g_license_status, license::g_status, sizeof(zx::g_license_status) - 1);
+
+    L("[STEP] VMMDLL_Initialize...");
     LPSTR args[] = { (LPSTR)"", (LPSTR)"-device", (LPSTR)"fpga://algo=0" };
     g_vmm = VMMDLL_Initialize(3, args);
-    if (!g_vmm) { printf("[DMA] FEHLER\n"); return 1; }
-    if (!VMMDLL_PidGetFromName(g_vmm, (LPSTR)"cod.exe", &g_pid) || !g_pid) { printf("[DMA] cod.exe nicht gefunden\n"); return 1; }
+    if (!g_vmm) { L("[DMA] FEHLER: VMMDLL_Initialize failed"); return 1; }
+    // Titelprozess zuerst suchen (cod.exe ist bei Steam/BNet nur die HQ-Hülle!)
+    // Vyper-Doku: "cod25-cod.exe", "cod26-cod.exe", "sp26-cod.exe" sind das echte Spiel
+    // Game Pass: dort IST cod.exe das Spiel
+    L("[STEP] Suche Spielprozess...");
+    const char* proc_names[] = { "cod25-cod.exe", "cod26-cod.exe", "sp26-cod.exe", "cod.exe" };
+    const char* found_proc = nullptr;
+    for (auto pn : proc_names) {
+        DWORD try_pid = 0;
+        if (VMMDLL_PidGetFromName(g_vmm, (LPSTR)pn, &try_pid) && try_pid) {
+            g_pid = try_pid;
+            found_proc = pn;
+            char pb[128]; snprintf(pb, sizeof(pb), "[DMA] Gefunden: %s (PID %lu)", pn, (unsigned long)g_pid);
+            L(pb);
+            break;
+        }
+    }
+    if (!found_proc) { L("[DMA] Kein COD-Prozess gefunden"); return 1; }
+
+    // Modul mit gleichem Namen laden
+    L("[STEP] VMMDLL_Map_GetModuleFromNameU...");
     PVMMDLL_MAP_MODULEENTRY mod = nullptr;
-    VMMDLL_Map_GetModuleFromNameU(g_vmm, g_pid, (LPSTR)"cod.exe", &mod, 0);
-    if (!mod) { printf("[DMA] Modul-Fehler\n"); return 1; }
+    VMMDLL_Map_GetModuleFromNameU(g_vmm, g_pid, (LPSTR)found_proc, &mod, 0);
+    if (!mod) {
+        // Fallback: "cod.exe" als Modulname versuchen (manche Builds)
+        VMMDLL_Map_GetModuleFromNameU(g_vmm, g_pid, (LPSTR)"cod.exe", &mod, 0);
+    }
+    if (!mod) { L("[DMA] Modul-Fehler"); return 1; }
     g_base = mod->vaBase; VMMDLL_MemFree(mod);
+    L("[STEP] VMMDLL_ProcessGetInformation...");
     VMMDLL_PROCESS_INFORMATION pi{}; SIZE_T cb = sizeof(pi);
     pi.magic = VMMDLL_PROCESS_INFORMATION_MAGIC; pi.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
     VMMDLL_ProcessGetInformation(g_vmm, g_pid, &pi, &cb);
     g_peb = pi.win.vaPEB;
-    printf("[DMA] OK pid=%lu base=0x%llX\n", g_pid, (unsigned long long)g_base);
+    L("[STEP] DMA OK");
     zx::i_dma_state = 2;
 
-    // Makcu Controller-FW verbinden (Auto-detect COM-Port)
-    printf("[MAKCU] Suche Controller...\n");
-    if (makcu::connect()) {
-        zx::i_aimdev_state = 2; // connected
-        printf("[MAKCU] Aimbot -> Controller (km.move)\n");
+    L("[STEP] check_exe_update...");
+    offsetsync::check_exe_update(zx::ZINTIX_VERSION);
+    L("[STEP] fetch_and_apply offsets + SelfDump...");
+    if (offsetsync::fetch_and_apply(safe_read, nullptr, g_base)) {
+        L("[OFFSET] Server-Offsets geladen");
     } else {
-        printf("[MAKCU] Nicht gefunden: %s — Aimbot nutzt SendInput\n", makcu::g_error);
-        zx::i_aimdev_state = 0;
+        L("[OFFSET] Kompilierte Offsets + SelfDump im Hintergrund");
     }
 
+    L("[STEP] aim device auto-detect...");
+    {
+        char found_port[64] = {};
+        int dev = aim::auto_detect_device(found_port, sizeof(found_port));
+        if (dev >= 0) {
+            zx::i_aimdev = dev;
+            snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
+            // Device verbinden ueber aim::connect_device (nutzt richtiges Protokoll pro Device)
+            if (aim::connect_device()) {
+                printf("[AIM] %s verbunden auf %s\n", zx::i_aimdev_items[dev], found_port);
+            } else {
+                printf("[AIM] %s erkannt auf %s aber connect fehlgeschlagen\n", zx::i_aimdev_items[dev], found_port);
+            }
+        } else {
+            zx::i_aimdev = 4; // Keins -> SendInput
+            zx::i_aimdev_state = 0;
+            printf("[AIM] Kein Device erkannt — Aimbot nutzt SendInput\n");
+        }
+    }
+
+    L("[STEP] creating overlay window...");
     WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleW(nullptr); wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = L"ZX"; RegisterClassExW(&wc);
@@ -380,28 +854,62 @@ int main(int, char**)
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = g_hwnd;
     sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
     D3D_FEATURE_LEVEL fl;
-    D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, &fl, &g_ctx);
+    if (FAILED(hr) || !g_swap || !g_dev || !g_ctx) { L("[DX11] FEHLER"); return 1; }
+    L("[STEP] DX11 OK, creating RTV...");
     ID3D11Texture2D* bb = nullptr; g_swap->GetBuffer(0, IID_PPV_ARGS(&bb));
     g_dev->CreateRenderTargetView(bb, nullptr, &g_rtv); bb->Release();
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
-
-    ImGui::CreateContext(); ImGui::GetIO().IniFilename = nullptr;
+    L("[STEP] ImGui init...");
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO(); io.IniFilename = nullptr;
+    // Inter Font aus eingebettetem Byte-Array laden (keine externe Datei noetig)
+    {
+        ImFontConfig fc; fc.OversampleH = 3; fc.OversampleV = 2; fc.PixelSnapH = false;
+        fc.FontDataOwnedByAtlas = false; // wir besitzen den Speicher, ImGui soll ihn nicht freigeben
+        io.Fonts->AddFontFromMemoryTTF((void*)inter_medium_ttf_data, inter_medium_ttf_size, 15.0f, &fc);
+        ImFontConfig fc2; fc2.OversampleH = 3; fc2.OversampleV = 2; fc2.PixelSnapH = false;
+        fc2.FontDataOwnedByAtlas = false;
+        zx::g_font_title = io.Fonts->AddFontFromMemoryTTF((void*)inter_medium_ttf_data, inter_medium_ttf_size, 22.0f, &fc2);
+        printf("[UI] Font: Inter-Medium (eingebettet)\n");
+    }
     ImGui_ImplWin32_Init(g_hwnd); ImGui_ImplDX11_Init(g_dev, g_ctx);
+    // Anti-Aliasing aktivieren
+    ImGui::GetStyle().AntiAliasedLines = true;
+    ImGui::GetStyle().AntiAliasedFill = true;
+    ImGui::GetStyle().AntiAliasedLinesUseTex = true;
     zx::ApplyStyle();
     esp::g_overlay_w = g_screen_w; esp::g_overlay_h = g_screen_h;
-    printf("[READY] INSERT = Menu\n");
+    L("[STEP] starting DMA thread...");
+
+    // Message-Queue leeren: KeyAuth/dllextract können WM_QUIT hinterlassen
+    {
+        MSG drain{};
+        int drained = 0;
+        while (PeekMessageW(&drain, nullptr, 0, 0, PM_REMOVE)) {
+            if (drain.message == WM_QUIT) { drained++; continue; } // WM_QUIT wegwerfen
+            TranslateMessage(&drain); DispatchMessageW(&drain);
+        }
+        if (drained > 0) { char db[64]; snprintf(db,sizeof(db),"[STEP] %d stale WM_QUIT drained from queue", drained); L(db); }
+    }
 
     std::thread dma_thr(dma_thread_fn);
+    L("[STEP] DMA thread started, entering render loop...");
 
     MSG msg{};
+    static int frame = 0;
     while (true) {
+        if (frame < 3) { char fb[48]; snprintf(fb,sizeof(fb),"[MAIN] frame %d: PeekMessage", frame); L(fb); }
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) goto done;
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
 
-        if (GetAsyncKeyState(zx::key_menu) & 1) {
+        // key-down tracking statt & 1 (zuverlaessiger mit 2. PC keyboard)
+        static bool menu_key_was_down = false;
+        bool menu_key_down = (GetAsyncKeyState(zx::key_menu) & 0x8000) != 0;
+        if (menu_key_down && !menu_key_was_down) {
             g_menu = !g_menu;
             LONG ex = GetWindowLongW(g_hwnd, GWL_EXSTYLE);
             if (g_menu) {
@@ -411,11 +919,15 @@ int main(int, char**)
                 SetWindowLongW(g_hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
             }
         }
+        menu_key_was_down = menu_key_down;
         ImGui::GetIO().MouseDrawCursor = g_menu;
 
-        const auto& snap = g_snap[g_front.load(std::memory_order_acquire)];
+        if (frame < 3) L("[MAIN] snap copy...");
+        const auto snap = g_snap[g_front.load(std::memory_order_acquire)]; // Kopie, nicht Referenz (race safety)
+        if (frame < 3) L("[MAIN] aimbot...");
         do_aimbot(snap);
 
+        if (frame < 3) L("[MAIN] ImGui NewFrame...");
         ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2((float)g_screen_w, (float)g_screen_h));
@@ -423,101 +935,217 @@ int main(int, char**)
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
 
         if (snap.valid && zx::b_esp) {
+            // Velocity Prediction: extrapoliert Positionen zwischen DMA-Updates
+            update_predictions(snap);
             const cod::Vec3& org = snap.cam_pos;
             const float scx = (float)g_screen_w * 0.5f, scy = (float)g_screen_h * 0.5f;
+            const float max_d = (float)zx::i_espdist;
 
-            // FOV circle
+            // FOV circle (smoothed: verhindert Zucken durch instabilen refdef.fov)
             if (zx::b_draw_fov && zx::b_aimbot) {
-                float r = (float)zx::i_aim_fov / 360.0f * (float)g_screen_w;
-                dl->AddCircle(ImVec2(scx, scy), r, IM_COL32(255, 255, 255, 50), 64);
+                static float smooth_fov_r = 0;
+                const float sfov = (snap.refdef.fov.x > 0.01f) ? atanf(snap.refdef.fov.x) * 2.0f * 57.2957795f : 90.0f;
+                float target_r = ((float)zx::i_aim_fov / sfov) * ((float)g_screen_w * 0.5f);
+                // Clamp auf sinnvollen Bereich
+                if (target_r < 10.0f) target_r = 10.0f;
+                if (target_r > (float)g_screen_w) target_r = (float)g_screen_w;
+                smooth_fov_r = (smooth_fov_r < 1.0f) ? target_r : smooth_fov_r + (target_r - smooth_fov_r) * 0.15f;
+                dl->AddCircle(ImVec2(scx, scy), smooth_fov_r, IM_COL32(255, 255, 255, 50), 64);
             }
 
-            int drawn = 0;
-            for (int i = 0; i < 155; ++i) {
+            for (int i = 0; i < cod::kMaxSlots; ++i) {
                 const auto& pl = snap.players[i];
                 if (!pl.valid) continue;
+                const auto& pr = g_pred[i];
+                if (!pr.active) continue;
 
+                // Benutze vorhergesagte Positionen (velocity prediction)
                 esp::Vec2i sf{}, sh{};
-                if (!esp::w2s_cam(snap.refdef, org, pl.pos, sf)) continue;
-                if (!esp::w2s_cam(snap.refdef, org, pl.head_pos, sh)) continue;
+                if (!esp::w2s_cam(snap.refdef, org, pr.render_pos, sf)) continue;
+                if (!esp::w2s_cam(snap.refdef, org, pr.render_head, sh)) continue;
 
                 float bh = sf.y - sh.y;
                 if (bh < 0) { bh = -bh; esp::Vec2i t = sf; sf = sh; sh = t; }
 
-                bool is_tm = (pl.team == snap.local_team && pl.team != 0);
-                ImU32 col = is_tm ? esp::col4(zx::col_team) : esp::col4(zx::col_visible);
+                // Distance fade: ab 70% der max-dist langsam transparent
+                const float da = dist_alpha(pl.dist, max_d);
+                if (da <= 0.01f) continue;
 
-                if (bh >= 2.0f && zx::b_esp_box) {
+                bool is_tm = (pl.team == snap.local_team && pl.team != 0);
+                const float* base_col = is_tm ? zx::col_team : zx::col_visible;
+                ImU32 col = apply_alpha(esp::col4(base_col), da);
+
+                // --- Snaplines ---
+                if (zx::b_esp_snap) {
+                    dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y),
+                        apply_alpha(IM_COL32(0, 0, 0, 40), da), 2.0f);
+                    dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y),
+                        apply_alpha(esp::col4a(zx::b_esp_snap_col, 0.8f), da), 1.0f);
+                }
+
+                float box_cx = sh.x;
+
+                if (bh >= 2.0f) {
                     float bw = bh * 0.42f;
                     esp::Box2D box = { sh.x - bw*0.5f, sh.y, bw, bh, true };
-                    if (zx::i_box_style == 0) esp::draw_box_2d(dl, box, col, zx::f_esp_thick);
-                    else esp::draw_box_corner(dl, box, col, zx::f_esp_thick);
-                    if (zx::b_esp_health) esp::draw_healthbar(dl, box, pl.health, 150);
-                } else {
-                    dl->AddCircleFilled(ImVec2(sf.x, sf.y), 3.0f, col);
-                }
 
-                if (zx::b_esp_name && pl.name[0])
-                    esp::draw_text_shadow(dl, sh.x + 6, sh.y - 14, esp::col4(zx::b_esp_name_col), pl.name);
-                if (zx::b_esp_dist) {
-                    char db[16]; snprintf(db, sizeof(db), "%.0fm", pl.dist);
-                    esp::draw_text_shadow(dl, sf.x + 6, sf.y - 6, esp::col4(zx::b_esp_dist_col), db);
-                }
-                if (zx::b_esp_snap)
-                    dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y), esp::col4(zx::b_esp_snap_col), 1.0f);
-
-                // Skeleton
-                if (zx::b_esp_skel && pl.has_bones) {
-                    ImU32 skel_col = esp::col4(zx::b_esp_skel_col);
-                    // Bone-Verbindungen: pelvis->tummy->mid->chest->neck->head->helmet
-                    static const int links[][2] = {{0,1},{1,2},{2,3},{3,4},{4,5},{5,6}};
-                    for (auto& lk : links) {
-                        esp::Vec2i sa{}, sb{};
-                        if (esp::w2s_cam(snap.refdef, org, pl.bones[lk[0]], sa) &&
-                            esp::w2s_cam(snap.refdef, org, pl.bones[lk[1]], sb)) {
-                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0,0,0,100), zx::f_skel_thick + 1);
-                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), skel_col, zx::f_skel_thick);
+                    // --- Box (alle 4 Styles) ---
+                    if (zx::b_esp_box) {
+                        switch (zx::i_box_style) {
+                            case 0: esp::draw_box_2d(dl, box, col, zx::f_esp_thick); break;
+                            case 1: esp::draw_box_corner(dl, box, col, zx::f_esp_thick); break;
+                            case 2: // Filled
+                                dl->AddRectFilled(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h),
+                                    esp::col4a(base_col, 0.12f), 1.0f);
+                                esp::draw_box_corner(dl, box, col, zx::f_esp_thick);
+                                break;
+                            default: // 3D — use cached bones, no live DMA
+                                esp::draw_box_corner(dl, box, col, zx::f_esp_thick);
+                                break;
                         }
                     }
+
+                    // --- Healthbar (draggable position) ---
+                    // Healthbar nur wenn echte Werte vorliegen — sonst steht bei
+                    // jedem Gegner ein voller Balken, der nichts aussagt.
+                    if (zx::b_esp_health && pl.name[0]) esp::draw_healthbar(dl, box, pl.health, 150);
+
+                    // --- Text labels (draggable offsets from box center) ---
+                    auto draw_ot = [&](const char* txt, ImU32 tc, float ox, float oy) {
+                        const ImVec2 sz = ImGui::CalcTextSize(txt);
+                        float tx = box_cx + ox * bh - sz.x * 0.5f;
+                        float ty = sh.y + oy * bh - sz.y * 0.5f;
+                        esp::draw_text_outline(dl, tx, ty, tc, txt);
+                    };
+
+                    if (zx::b_esp_name && pl.name[0])
+                        draw_ot(pl.name, esp::col4(zx::b_esp_name_col), zx::f_name_ox, zx::f_name_oy);
+                    if (zx::b_esp_dist) {
+                        char db[16]; snprintf(db, sizeof(db), "%.0fm", pl.dist);
+                        draw_ot(db, IM_COL32(200, 200, 200, 230), zx::f_dist_ox, zx::f_dist_oy);
+                    }
+                    if (zx::b_esp_weapon && pl.name[0]) // weapon name placeholder
+                        draw_ot("", esp::col4(zx::b_esp_weapon_col), zx::f_weapon_ox, zx::f_weapon_oy);
+                } else {
+                    // Far away: dot + text
+                    dl->AddCircleFilled(ImVec2(sf.x, sf.y), 3.0f, col);
+                    if (zx::b_esp_dist) {
+                        char db[16]; snprintf(db, sizeof(db), "%.0fm", pl.dist);
+                        esp::draw_text_outline(dl, sf.x + 5, sf.y - 5, IM_COL32(200, 200, 200, 220), db);
+                    }
+                    if (zx::b_esp_name && pl.name[0])
+                        esp::draw_text_outline(dl, sf.x + 5, sf.y + 7, esp::col4(zx::b_esp_name_col), pl.name);
                 }
 
-                ++drawn;
+                // Skeleton entfaellt: die Bone-Matrix-Indices sind verschluesselt
+                // und ohne den entschluesselten Index kommen nur Muellpositionen
+                // heraus. Stattdessen ein Kopfkreis aus der Boxhoehe — der sitzt
+                // richtig, weil er nur aus Kopf- und Fusspunkt abgeleitet wird.
+                if (zx::b_esp_head_dot && bh >= 12.0f) {
+                    const float hr = bh * 0.085f;
+                    const ImVec2 hc(box_cx, sh.y + hr);
+                    ImU32 hcol = apply_alpha(esp::col4(zx::b_esp_skel_col), da);
+                    dl->AddCircle(hc, hr, apply_alpha(IM_COL32(0, 0, 0, 120), da), 16, zx::f_skel_thick + 1.2f);
+                    dl->AddCircle(hc, hr, hcol, 16, zx::f_skel_thick);
+                }
             }
 
             if (zx::b_radar) {
-                float rr = (float)zx::i_radar_size * 0.5f, rx = 20+rr, ry = 20+rr;
+                // Radar oben links, skaliert mit Aufloesung
+                const float scale = (float)g_screen_h / 1080.0f;
+                const float map_size = 220.0f * scale; // größer als vorher (war 164)
+                const float map_x = 20.0f * scale;
+                const float map_y = 20.0f * scale;
+                float rr = map_size * 0.5f;
+                float rx = map_x + rr;
+                float ry = map_y + rr;
                 esp::draw_radar_bg(dl, rx, ry, rr);
-                for (int i = 0; i < 155; ++i) {
+                for (int i = 0; i < cod::kMaxSlots; ++i) {
                     if (!snap.players[i].valid) continue;
                     bool tm = snap.players[i].team == snap.local_team && snap.players[i].team != 0;
                     esp::draw_radar_dot(dl, snap.cam_pos, snap.cam_yaw, snap.players[i].pos,
                         rx, ry, rr, zx::f_radar_zoom*100, tm ? esp::col4(zx::col_team) : esp::col4(zx::col_visible), true);
                 }
             }
+
+            // --- World ESP (aus Cache, keine DMA-Reads) ---
+            if (zx::b_world) {
+                for (int wi = 0; wi < snap.world_count; ++wi) {
+                    const auto& w = snap.world[wi];
+                    esp::Vec2i ws{};
+                    if (!esp::w2s_cam(snap.refdef, org, w.pos, ws)) continue;
+
+                    // Farbe je nach Typ
+                    ImU32 wc;
+                    switch (w.type) {
+                        case 0: // loot — Farbe nach item_id Bereich
+                            if (w.item_id >= 100)     wc = esp::col4(zx::b_w_weapons_col);
+                            else if (w.item_id >= 51)  wc = esp::col4(zx::b_w_ammo_col);
+                            else if (w.item_id >= 1 && w.item_id <= 10)  wc = esp::col4(zx::b_w_plates_col);
+                            else if (w.item_id >= 71)  wc = esp::col4(zx::b_w_cash_col);
+                            else if (w.item_id >= 21)  wc = esp::col4(zx::b_w_killstreaks_col);
+                            else if (w.item_id >= 16)  wc = esp::col4(zx::b_w_gasmask_col);
+                            else if (w.item_id >= 11)  wc = esp::col4(zx::b_w_selfrevive_col);
+                            else wc = esp::col4(zx::b_w_crates_col);
+                            break;
+                        case 1: wc = esp::col4(zx::b_w_buystation_col); break;
+                        case 2: wc = esp::col4(zx::b_w_vehicles_col); break;
+                        case 3: wc = esp::col4(zx::b_w_supply_col); break;
+                        case 4: wc = esp::col4(zx::b_w_contracts_col); break;
+                        case 5: wc = esp::col4(zx::b_w_traps_col); break;
+                        default: wc = IM_COL32(200, 200, 200, 180); break;
+                    }
+
+                    // Icon
+                    if (w.type == 0 && w.item_id >= 100)
+                        dl->AddRectFilled(ImVec2(ws.x - 3, ws.y - 2), ImVec2(ws.x + 3, ws.y + 2), wc);
+                    else if (w.type >= 1)  {
+                        dl->AddCircleFilled(ImVec2(ws.x, ws.y), 4.0f, wc);
+                        dl->AddCircle(ImVec2(ws.x, ws.y), 6.0f, wc, 0, 1.0f);
+                    } else
+                        dl->AddCircleFilled(ImVec2(ws.x, ws.y), 3.0f, wc);
+
+                    if (zx::b_world_names)
+                        esp::draw_text_outline(dl, ws.x + 6.0f, ws.y - 6.0f, wc, w.label);
+                    if (zx::b_world_dist) {
+                        char db[16]; snprintf(db, sizeof(db), "%.0fm", w.dist);
+                        esp::draw_text_outline(dl, ws.x + 6.0f, ws.y + 6.0f, IM_COL32(180, 180, 180, 200), db);
+                    }
+                }
+            }
         }
 
+        if (frame < 3) L("[MAIN] ImGui::End + Render...");
         ImGui::End();
         if (g_menu) zx::Render();
+        cloudcfg::tick();
+        if (zx::g_save_local_pending) { config::save_all(); zx::g_save_local_pending = false; }
         ImGui::Render();
+        if (frame < 3) L("[MAIN] Present...");
         float clr[4] = {0,0,0,0};
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_ctx->ClearRenderTargetView(g_rtv, clr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_swap->Present(0, 0);
+        ++frame;
+        Sleep(1); // Frame-Limiter: ohne das 100% CPU auf einem Kern
 
         static DWORD lt = 0; DWORD now = GetTickCount();
         if (now - lt > 2000) { lt = now; SetWindowPos(g_hwnd, HWND_TOPMOST, 0,0,0,0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE); }
     }
 
 done:
+    if (clog) { fprintf(clog, "[MAIN] shutdown\n"); fclose(clog); }
+    config::save_all();
     g_running = false;
     if (dma_thr.joinable()) dma_thr.join();
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     if (g_rtv) g_rtv->Release(); if (g_swap) g_swap->Release();
     if (g_ctx) g_ctx->Release(); if (g_dev) g_dev->Release();
-    makcu::disconnect();
+    aim::disconnect_device();
     if (g_vmm) VMMDLL_Close(g_vmm);
     return 0;
 }

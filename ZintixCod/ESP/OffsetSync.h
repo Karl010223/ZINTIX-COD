@@ -6,6 +6,8 @@
 #include "../SDK/CodSDK.h"
 #include "../Dumper/PatternScan.h"
 #include "../Dumper/OffsetDumper.h"
+#include "../Dumper/SelfDump.h"
+#include <fstream>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
 
@@ -28,7 +30,14 @@ inline char g_launcher[16] = "steam";
 // Tokens aus zintix_tokens.ini laden (neben der .exe, NICHT im Repo)
 // Format: read_token=abc123\nupload_token=def456
 inline void load_tokens() {
-    FILE* f = fopen("zintix_tokens.ini", "r");
+    // Pfad relativ zur EXE, nicht CWD
+    char ini_path[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, ini_path, MAX_PATH);
+    char* sl = strrchr(ini_path, '\\');
+    if (sl) *(sl + 1) = '\0';
+    strcat_s(ini_path, "zintix_tokens.ini");
+    FILE* f = nullptr;
+    fopen_s(&f, ini_path, "r");
     if (!f) { printf("[OFFSET] zintix_tokens.ini nicht gefunden — kein Auth\n"); return; }
     char line[512];
     while (fgets(line, sizeof(line), f)) {
@@ -80,19 +89,26 @@ inline bool verify_ed25519(const uint8_t* pub_key, const uint8_t* msg, size_t ms
     }
 
     // Ed25519 Public Key Blob: BCRYPT_ECCKEY_BLOB Header + 32 Byte Key
+    // BCRYPT_EDDSA_PUBLIC_GENERIC_MAGIC = 0x50444445 ('EDDP')
     struct {
         BCRYPT_ECCKEY_BLOB hdr;
         uint8_t key[32];
     } blob = {};
-    blob.hdr.dwMagic = 0x31504345; // BCRYPT_ECDSA_PUBLIC_GENERIC_MAGIC
+    blob.hdr.dwMagic = 0x50444445; // BCRYPT_EDDSA_PUBLIC_GENERIC_MAGIC
     blob.hdr.cbKey = 32;
     memcpy(blob.key, pub_key, 32);
 
     BCRYPT_KEY_HANDLE key_handle = nullptr;
     bool ok = false;
 
-    if (BCryptImportKeyPair(alg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &key_handle,
-        (PUCHAR)&blob, sizeof(blob), 0) == 0)
+    NTSTATUS st = BCryptImportKeyPair(alg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &key_handle,
+        (PUCHAR)&blob, sizeof(blob), 0);
+    if (st != 0) {
+        printf("[OFFSET] Ed25519 Key-Import fehlgeschlagen (0x%08lX)\n", st);
+        BCryptCloseAlgorithmProvider(alg, 0);
+        return false;
+    }
+    if (key_handle)
     {
         ok = BCryptVerifySignature(key_handle, nullptr,
             (PUCHAR)msg, (ULONG)msg_len,
@@ -206,29 +222,33 @@ inline bool apply_offsets(const njson& profile) {
     else if (profile.contains("globals") && profile["globals"].is_object()) o = &profile["globals"];
     else return false;
 
-    auto set = [](uintptr_t& dst, uintptr_t v) { if (v != 0) dst = v; };
+    // 0 ist gueltig ("Funktion aus"), fehlende Felder kommen als jp()=0 UND key fehlt im json
+    auto set = [&o](uintptr_t& dst, uintptr_t v, const char* key) {
+        if (o->contains(key)) dst = v;
+    };
 
-    set(cod::globals::ref_def,            jp(*o, "ref_def_ptr"));
-    if (cod::globals::ref_def == 0xE7C8828) set(cod::globals::ref_def, jp(*o, "ref_def"));
-    set(cod::globals::name_array,         jp(*o, "name_array"));
-    set(cod::globals::camera_base,        jp(*o, "camera_base"));
-    set(cod::globals::game_mode,          jp(*o, "game_mode"));
-    set(cod::globals::weapon_definitions, jp(*o, "weapon_definitions"));
-    set(cod::globals::loot_ptr,           jp(*o, "loot_ptr"));
-    set(cod::globals::distribute,         jp(*o, "distribute"));
-    set(cod::camera::base, jp(*o, "camera_base"));
-    set(cod::camera::pos,  jp(*o, "camera_pos"));
-    set(cod::local::visible_client_bits, jp(*o, "visible_client_bits"));
-    set(cod::local::scoreboard,          jp(*o, "scoreboard"));
-    set(cod::local::scoreboard_size,     jp(*o, "scoreboardsize"));
-    set(cod::player::size,  jp(*o, "Player.size"));
-    set(cod::player::valid, jp(*o, "Player.valid"));
-    set(cod::player::pos,   jp(*o, "Player.pos"));
-    set(cod::player::team,  jp(*o, "Player.team"));
-    set(cod::player::stance,jp(*o, "Player.stance"));
-    set(cod::bone::base_pos,  jp(*o, "Bone.bone_base"));
-    set(cod::bone::size,      jp(*o, "Bone.size"));
-    set(cod::bone::offset,    jp(*o, "Bone.offset"));
+    set(cod::globals::ref_def,            jp(*o, "ref_def_ptr"), "ref_def_ptr");
+    if (!o->contains("ref_def_ptr") && o->contains("ref_def"))
+        set(cod::globals::ref_def,        jp(*o, "ref_def"), "ref_def");
+    set(cod::globals::name_array,         jp(*o, "name_array"), "name_array");
+    set(cod::globals::camera_base,        jp(*o, "camera_base"), "camera_base");
+    set(cod::globals::game_mode,          jp(*o, "game_mode"), "game_mode");
+    set(cod::globals::weapon_definitions, jp(*o, "weapon_definitions"), "weapon_definitions");
+    set(cod::globals::loot_ptr,           jp(*o, "loot_ptr"), "loot_ptr");
+    set(cod::globals::distribute,         jp(*o, "distribute"), "distribute");
+    set(cod::camera::base, jp(*o, "camera_base"), "camera_base");
+    set(cod::camera::pos,  jp(*o, "camera_pos"), "camera_pos");
+    set(cod::local::visible_client_bits, jp(*o, "visible_client_bits"), "visible_client_bits");
+    set(cod::local::scoreboard,          jp(*o, "scoreboard"), "scoreboard");
+    set(cod::local::scoreboard_size,     jp(*o, "scoreboardsize"), "scoreboardsize");
+    set(cod::player::size,  jp(*o, "Player.size"), "Player.size");
+    set(cod::player::valid, jp(*o, "Player.valid"), "Player.valid");
+    set(cod::player::pos,   jp(*o, "Player.pos"), "Player.pos");
+    set(cod::player::team,  jp(*o, "Player.team"), "Player.team");
+    set(cod::player::stance,jp(*o, "Player.stance"), "Player.stance");
+    set(cod::bone::base_pos,  jp(*o, "Bone.bone_base"), "Bone.bone_base");
+    set(cod::bone::size,      jp(*o, "Bone.size"), "Bone.size");
+    set(cod::bone::offset,    jp(*o, "Bone.offset"), "Bone.offset");
     return true;
 }
 
@@ -268,6 +288,112 @@ inline bool http_put(const char* url, const char* token, const std::string& body
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &sz, nullptr);
     WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
     return ok && status == 200;
+}
+
+// --- Consensus API: Community-verified offsets ---
+
+inline bool consensus_submit(uint32_t pe_ts, const std::string& offsets_json, const char* hwid) {
+    char ts_hex[32]; snprintf(ts_hex, sizeof(ts_hex), "0x%08X", pe_ts);
+    std::string body = "{\"pe_timestamp\":\"";
+    body += ts_hex;
+    body += "\",\"offsets_json\":";
+    body += offsets_json;
+    body += ",\"hwid\":\"";
+    body += hwid;
+    body += "\"}";
+    char resp[2048] = {};
+    bool ok = false;
+    // Use cloudcfg-style POST to zintixdma.com
+    HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    if (!ses) return false;
+    HINTERNET con = WinHttpConnect(ses, L"zintixdma.com", 443, 0);
+    if (!con) { WinHttpCloseHandle(ses); return false; }
+    HINTERNET req = WinHttpOpenRequest(con, L"POST", L"/api/offsets/submit", nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false; }
+    const wchar_t* hdrs = L"Content-Type: application/json\r\n";
+    BOOL sent = WinHttpSendRequest(req, hdrs, -1, (void*)body.c_str(), (DWORD)body.size(), (DWORD)body.size(), 0);
+    if (sent && WinHttpReceiveResponse(req, nullptr)) {
+        DWORD rd = 0;
+        WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);
+        resp[rd] = '\0';
+        ok = rd > 0 && strstr(resp, "\"ok\":true") != nullptr;
+    }
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    if (ok) printf("[OFFSET] Consensus-Submit OK\n");
+    else printf("[OFFSET] Consensus-Submit fehlgeschlagen\n");
+    return ok;
+}
+
+inline bool consensus_fetch(uint32_t pe_ts) {
+    wchar_t path[256];
+    char ts_hex[32]; snprintf(ts_hex, sizeof(ts_hex), "0x%08X", pe_ts);
+    swprintf(path, 256, L"/api/offsets/latest?ts=%hs", ts_hex);
+    char resp[16384] = {};
+    HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    if (!ses) return false;
+    HINTERNET con = WinHttpConnect(ses, L"zintixdma.com", 443, 0);
+    if (!con) { WinHttpCloseHandle(ses); return false; }
+    HINTERNET req = WinHttpOpenRequest(con, L"GET", path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false; }
+    BOOL sent = WinHttpSendRequest(req, nullptr, 0, nullptr, 0, 0, 0);
+    if (!sent || !WinHttpReceiveResponse(req, nullptr)) {
+        WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false;
+    }
+    DWORD rd = 0;
+    WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);
+    resp[rd] = '\0';
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    if (rd == 0 || !strstr(resp, "\"found\":true")) return false;
+
+    // Parse consensus offsets and apply
+    njson j;
+    try { j = njson::parse(resp); } catch (...) { return false; }
+    if (!j.contains("offsets") || !j["offsets"].is_object()) return false;
+    njson profile;
+    profile["offsets"] = j["offsets"];
+    if (apply_offsets(profile)) {
+        int conf = j.contains("confirmations") ? j["confirmations"].get<int>() : 0;
+        printf("[OFFSET] Consensus-Offsets geladen (%d Bestaetigungen)\n", conf);
+        return true;
+    }
+    return false;
+}
+
+// --- EXE Version Check ---
+
+inline char g_update_version[32] = "";
+inline char g_update_url[512] = "";
+inline bool g_update_available = false;
+
+inline void check_exe_update(const char* current_version) {
+    wchar_t path[256];
+    swprintf(path, 256, L"/api/update?v=%hs&product=cod", current_version);
+    char resp[2048] = {};
+    HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    if (!ses) return;
+    HINTERNET con = WinHttpConnect(ses, L"zintixdma.com", 443, 0);
+    if (!con) { WinHttpCloseHandle(ses); return; }
+    HINTERNET req = WinHttpOpenRequest(con, L"GET", path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return; }
+    BOOL sent = WinHttpSendRequest(req, nullptr, 0, nullptr, 0, 0, 0);
+    if (!sent || !WinHttpReceiveResponse(req, nullptr)) {
+        WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return;
+    }
+    DWORD rd = 0;
+    WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);
+    resp[rd] = '\0';
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    if (rd == 0) return;
+    njson j;
+    try { j = njson::parse(resp); } catch (...) { return; }
+    if (j.contains("update") && j["update"].is_boolean() && j["update"].get<bool>()) {
+        g_update_available = true;
+        if (j.contains("version") && j["version"].is_string())
+            strncpy(g_update_version, j["version"].get<std::string>().c_str(), sizeof(g_update_version) - 1);
+        if (j.contains("url") && j["url"].is_string())
+            strncpy(g_update_url, j["url"].get<std::string>().c_str(), sizeof(g_update_url) - 1);
+        printf("[UPDATE] Neue Version verfuegbar: %s\n", g_update_version);
+    }
 }
 
 // --- Dump -> JSON ---
@@ -325,7 +451,10 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
         } else {
             // 3. Signatur OK — Offsets anwenden
             njson profile;
-            try { profile = njson::parse(resp.body); } catch (...) { goto do_dump; }
+            bool parse_ok = false;
+            try { profile = njson::parse(resp.body); parse_ok = true; } catch (...) {}
+            if (!parse_ok) { /* weiter zum dump */ }
+            else
             if (apply_offsets(profile)) {
                 cod::globals::timestamp = pe.timestamp;
                 g_applied = true;
@@ -339,38 +468,78 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
         }
     }
 
-do_dump:
-    // 4. Kein Profil oder ungueltig — selber dumpen
-    printf("[OFFSET] Starte Autodump...\n");
-    dumper::DumpResult dump = dumper::dump_offsets(fn, ctx, base);
-    int found = 0;
-    for (auto& g : dump.globals) if (g.found) found++;
-    if (found == 0) {
-        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Dump fehlgeschlagen", pe.timestamp);
-        return false;
-    }
-
-    std::string profile_json = dump_to_profile_json(dump);
-
-    // 5. Hochladen (Worker signiert beim Ablegen)
-    if (g_upload_token[0] != '\0') {
-        printf("[OFFSET] Upload...\n");
-        if (http_put(url, g_upload_token, profile_json))
-            printf("[OFFSET] Upload OK — naechster Start bekommt signiertes Profil\n");
-        else
-            printf("[OFFSET] Upload fehlgeschlagen\n");
-    }
-
-    // 6. Lokal anwenden (ohne Signaturpruefung — eigener Dump)
-    njson profile;
-    try { profile = njson::parse(profile_json); } catch (...) { return false; }
-    if (apply_offsets(profile)) {
+    // 4. Consensus-Offsets versuchen (community-verifiziert, ohne Signatur)
+    printf("[OFFSET] Pruefe Consensus-Offsets...\n");
+    if (consensus_fetch(pe.timestamp)) {
         cod::globals::timestamp = pe.timestamp;
         g_applied = true;
-        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Autodump (%d Offsets)", pe.timestamp, found);
+        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Consensus-Offsets geladen", pe.timestamp);
         printf("[OFFSET] %s\n", g_status);
         return true;
     }
+
+    // 5. Kein Profil und kein Consensus — SelfDump: Spielmodul abziehen
+    //    und an den Server schicken (der erzeugt daraus die Offsets)
+    printf("[OFFSET] Starte SelfDump (Hintergrund)...\n");
+    {
+        // SelfDump-ReadFn Adapter: von cod::ReadFn auf SelfDump::ReadFn
+        static cod::ReadFn s_fn = fn;
+        static void* s_ctx = ctx;
+        SelfDump::ReadFn leser = [](uint64_t addr, void* buf, size_t size) -> bool {
+            return s_fn(s_ctx, addr, buf, size);
+        };
+
+        char dump_file[MAX_PATH];
+        snprintf(dump_file, sizeof(dump_file), "zintix_dump_%08X.vydump", pe.timestamp);
+
+        static std::atomic<bool> cancel{false};
+        SelfDump::Options opt; // Defaults: 3 passes, 4s delay, 4MB chunks, 32MB blocks
+
+        auto log_fn = [](const std::string& line) {
+            printf("[DUMP] %s\n", line.c_str());
+        };
+
+        // Dump im Hintergrund starten (blockiert ~60s, nicht im Render-Thread)
+        static uint32_t s_stamp = pe.timestamp;
+        static char s_dump_file[MAX_PATH];
+        strncpy_s(s_dump_file, dump_file, sizeof(s_dump_file) - 1);
+
+        std::thread([=]() {
+            SelfDump::Result r = SelfDump::CreateDump(
+                base, s_stamp, s_dump_file, leser, opt, &cancel, log_fn);
+
+            if (!r.ok) {
+                printf("[DUMP] Fehlgeschlagen: %s\n", r.error.c_str());
+                return;
+            }
+            printf("[DUMP] Fertig: %llu MB, %d leere Seiten von %d, SHA %s\n",
+                (unsigned long long)(r.compressedSize >> 20),
+                r.zeroPagesFinal, r.totalPages, r.sha256.substr(0, 12).c_str());
+
+            // Upload an Server (R2 bucket via Worker)
+            if (g_upload_token[0] != '\0') {
+                // Datei lesen und hochladen
+                std::ifstream f(s_dump_file, std::ios::binary);
+                if (f.is_open()) {
+                    std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    f.close();
+                    char up_url[1024];
+                    char stamp_hex[32];
+                    to_hex(s_stamp, stamp_hex, sizeof(stamp_hex));
+                    snprintf(up_url, sizeof(up_url), "%s/dump/%s/%s", g_profil_url, stamp_hex, g_launcher);
+                    printf("[DUMP] Upload %llu MB an %s...\n", (unsigned long long)(data.size() >> 20), up_url);
+                    if (http_put(up_url, g_upload_token, data))
+                        printf("[DUMP] Upload OK\n");
+                    else
+                        printf("[DUMP] Upload fehlgeschlagen\n");
+                }
+            }
+        }).detach();
+    }
+
+    // Kompilierte Offsets verwenden während der Dump im Hintergrund läuft
+    snprintf(g_status, sizeof(g_status), "Build 0x%08X — kompilierte Offsets + Dump laeuft", pe.timestamp);
+    printf("[OFFSET] %s\n", g_status);
     return false;
 }
 

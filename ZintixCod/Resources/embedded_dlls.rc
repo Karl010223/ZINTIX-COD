@@ -1,0 +1,6 @@
+#include "resource_ids.h"
+
+// Eingebettete DLLs — werden beim Start neben die EXE extrahiert
+IDR_VMM_DLL     RCDATA  "..\\..\\Lib\\vmm.dll"
+IDR_LEECHCORE   RCDATA  "..\\..\\Lib\\leechcore.dll"
+IDR_FTD3XX      RCDATA  "..\\..\\Lib\\FTD3XX.dll"

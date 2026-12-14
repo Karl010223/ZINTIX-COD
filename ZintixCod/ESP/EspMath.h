@@ -70,9 +70,10 @@ inline cod::Vec3 get_bone_pos(cod::ReadFn fn, void* ctx, std::uint64_t bone_base
 	const std::uint64_t bone_ptr = bone_base + static_cast<std::uint64_t>(slot) * cod::bone::size;
 	if (!cod::is_heap(bone_ptr)) return pos;
 
-	const std::uint64_t mtx = cod::rd<std::uint64_t>(fn, ctx, bone_ptr + cod::bone::base_pos);
+	const std::uint64_t mtx = cod::rd<std::uint64_t>(fn, ctx, bone_ptr + cod::bone::offset);
 	if (!cod::is_heap(mtx)) return pos;
 
+	// bone_id muss bereits aufgeloest sein (get_bone_index)
 	const std::uint64_t entry = mtx + static_cast<std::uint64_t>(bone_id) * 0x20;
 
 	const float bx = cod::rd<float>(fn, ctx, entry + 0x0C);
