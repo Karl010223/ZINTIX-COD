@@ -477,6 +477,9 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
     }
 
     // 5. Kein Profil und kein Consensus — selber dumpen
+    // DEAKTIVIERT bis Vyper-Dumper integriert ist (aktueller Pattern-Scanner crasht)
+    // Stattdessen: kompilierte Offsets verwenden und weiterlaufen
+#if 0 // DUMPER_ENABLED — aktivieren sobald Vyper-Code eingebaut ist
     printf("[OFFSET] Starte Autodump...\n");
     dumper::DumpResult dump = dumper::dump_offsets(fn, ctx, base);
     int found = 0;
@@ -484,23 +487,19 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
     if (found == 0) {
         snprintf(g_status, sizeof(g_status), "Build 0x%08X — Dump fehlgeschlagen — verwende kompilierte Offsets", pe.timestamp);
         printf("[OFFSET] Autodump hat keine Offsets gefunden.\n");
-        printf("[OFFSET] Kompilierte Offsets (Vyper Build 0x6B0296AE) werden verwendet.\n");
-        printf("[OFFSET] Fuer neue Builds: Vyper-Offsets ueber Worker hochladen.\n");
         return false;
     }
 
     std::string profile_json = dump_to_profile_json(dump);
 
-    // 5. Hochladen (Worker signiert beim Ablegen)
     if (g_upload_token[0] != '\0') {
         printf("[OFFSET] Upload...\n");
         if (http_put(url, g_upload_token, profile_json))
-            printf("[OFFSET] Upload OK — naechster Start bekommt signiertes Profil\n");
+            printf("[OFFSET] Upload OK\n");
         else
             printf("[OFFSET] Upload fehlgeschlagen\n");
     }
 
-    // 6. Consensus-Submit (anonymisiert, fuer Community-Verifizierung)
     {
         char hwid[128] = {};
         DWORD vol_serial = 0;
@@ -509,7 +508,6 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
         DWORD comp_sz = sizeof(comp);
         GetComputerNameA(comp, &comp_sz);
         snprintf(hwid, sizeof(hwid), "%08X-%s", vol_serial, comp);
-        // Build offsets-only JSON for consensus (no metadata)
         njson oj;
         for (auto& g : dump.globals) {
             if (g.found) {
@@ -530,6 +528,13 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
         printf("[OFFSET] %s\n", g_status);
         return true;
     }
+    return false;
+#endif // DUMPER_ENABLED
+
+    // Dumper deaktiviert — kompilierte Offsets verwenden
+    snprintf(g_status, sizeof(g_status), "Build 0x%08X — kompilierte Offsets (kein Dumper)", pe.timestamp);
+    printf("[OFFSET] %s\n", g_status);
+    printf("[OFFSET] Dumper deaktiviert — warte auf Vyper-Code\n");
     return false;
 }
 
