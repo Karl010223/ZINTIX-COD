@@ -161,6 +161,7 @@ static void dma_thread_fn()
     DWORD last_decrypt = 0;
 
     while (g_running) {
+      __try {
         int back = 1 - g_front.load(std::memory_order_acquire);
         auto& snap = g_snap[back];
         snap.valid = false;
@@ -455,6 +456,10 @@ static void dma_thread_fn()
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
         g_front.store(back, std::memory_order_release);
         Sleep(1); // DMA-Thread pacing: verhindert 100% CPU, ~1ms reicht
+      } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH abgefangen — Zyklus uebersprungen\n");
+        Sleep(100);
+      }
     }
 }
 
@@ -642,20 +647,28 @@ int main(int, char**)
     printf("[DMA] OK pid=%lu base=0x%llX\n", g_pid, (unsigned long long)g_base);
     zx::i_dma_state = 2;
 
-    // EXE-Update-Check (blockiert kurz beim Start, ~1-2s)
-    printf("[UPDATE] Pruefe auf neue Version...\n");
-    offsetsync::check_exe_update(zx::ZINTIX_VERSION);
+    // EXE-Update-Check (safe, crasht nicht)
+    __try {
+        printf("[UPDATE] Pruefe auf neue Version...\n");
+        offsetsync::check_exe_update(zx::ZINTIX_VERSION);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[UPDATE] CRASH abgefangen — uebersprungen\n");
+    }
 
-    // Offset-Autoupdate
-    printf("[OFFSET] Starte Autoupdater...\n");
-    if (offsetsync::fetch_and_apply(dma_read, nullptr, g_base)) {
-        printf("[OFFSET] === %s ===\n", offsetsync::g_status);
-    } else {
-        printf("[OFFSET] === %s — verwende kompilierte Offsets ===\n", offsetsync::g_status);
+    // Offset-Autoupdate (safe, crasht nicht)
+    __try {
+        printf("[OFFSET] Starte Autoupdater...\n");
+        if (offsetsync::fetch_and_apply(dma_read, nullptr, g_base)) {
+            printf("[OFFSET] === %s ===\n", offsetsync::g_status);
+        } else {
+            printf("[OFFSET] === %s — verwende kompilierte Offsets ===\n", offsetsync::g_status);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[OFFSET] CRASH abgefangen — verwende kompilierte Offsets\n");
     }
 
     // Aim-Device: IMMER auto-detect beim Start (ueberschreibt Config)
-    {
+    __try {
         char found_port[64] = {};
         int dev = aim::auto_detect_device(found_port, sizeof(found_port));
         if (dev >= 0) {
@@ -672,6 +685,9 @@ int main(int, char**)
             zx::i_aimdev_state = 0;
             printf("[AIM] Kein Device erkannt — Aimbot nutzt SendInput\n");
         }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[AIM] CRASH bei Device-Erkennung abgefangen\n");
+        zx::i_aimdev = 4;
     }
 
     WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc;
