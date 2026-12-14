@@ -855,6 +855,17 @@ int main(int, char**)
     esp::g_overlay_w = g_screen_w; esp::g_overlay_h = g_screen_h;
     L("[STEP] starting DMA thread...");
 
+    // Message-Queue leeren: KeyAuth/dllextract können WM_QUIT hinterlassen
+    {
+        MSG drain{};
+        int drained = 0;
+        while (PeekMessageW(&drain, nullptr, 0, 0, PM_REMOVE)) {
+            if (drain.message == WM_QUIT) { drained++; continue; } // WM_QUIT wegwerfen
+            TranslateMessage(&drain); DispatchMessageW(&drain);
+        }
+        if (drained > 0) { char db[64]; snprintf(db,sizeof(db),"[STEP] %d stale WM_QUIT drained from queue", drained); L(db); }
+    }
+
     std::thread dma_thr(dma_thread_fn);
     L("[STEP] DMA thread started, entering render loop...");
 
