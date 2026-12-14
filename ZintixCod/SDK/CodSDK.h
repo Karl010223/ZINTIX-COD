@@ -169,15 +169,16 @@ struct code {
 struct Vec2 { float x, y; };
 struct Vec3 { float x, y, z; };
 struct Key3 { std::int32_t ref0, ref1, ref2; };
-// RefDef: 72 Bytes. Vec3Mem = 3 floats OHNE Padding (kein 4. float!).
-// axis: forward=0x24, right=0x30, up=0x3C.
-// vieworg bei 0x18 ist Muell (Dev: inf/riesenwerte), NICHT benutzen.
+// RefDef: axis bei 0x30 (empirisch bestaetigt: ESP funktioniert mit 0x30).
+// Dev-Doku sagt 0x24, aber auf diesem Build liegt dort Muell.
+// axis[0]@0x30 = forward (horizontal, Z~0), axis[1]@0x3C = UP (Z~1), axis[2]@0x48 = Muell.
+// W2S benutzt nur axis[0] als forward, right+up werden in EspMath.h berechnet.
 struct RefDef {
     std::int32_t x, y, width, height; // 0x00: 16 bytes
     Vec2 fov;                          // 0x10: 8 bytes (direkter Divisor, KEIN tan())
-    Vec3 vieworg;                      // 0x18: 12 bytes — NICHT BENUTZEN (Muell)
-    Vec3 axis[3];                      // 0x24: [0]=forward, [1]=right, [2]=up
-}; // 0x48 = 72 bytes
+    char pad[24];                      // 0x18: 24 bytes (vieworg + unbekannt, beides Muell)
+    Vec3 axis[3];                      // 0x30: [0]=forward, [1]=up, [2]=Muell
+}; // 0x54 = 84 bytes
 
 using ReadFn = bool(*)(void* ctx, std::uint64_t addr, void* dst, std::size_t size);
 template <typename T>
