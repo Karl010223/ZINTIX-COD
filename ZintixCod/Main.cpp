@@ -780,11 +780,32 @@ int main(int, char**)
     LPSTR args[] = { (LPSTR)"", (LPSTR)"-device", (LPSTR)"fpga://algo=0" };
     g_vmm = VMMDLL_Initialize(3, args);
     if (!g_vmm) { L("[DMA] FEHLER: VMMDLL_Initialize failed"); return 1; }
-    L("[STEP] VMMDLL_PidGetFromName...");
-    if (!VMMDLL_PidGetFromName(g_vmm, (LPSTR)"cod.exe", &g_pid) || !g_pid) { L("[DMA] cod.exe nicht gefunden"); return 1; }
+    // Titelprozess zuerst suchen (cod.exe ist bei Steam/BNet nur die HQ-Hülle!)
+    // Vyper-Doku: "cod25-cod.exe", "cod26-cod.exe", "sp26-cod.exe" sind das echte Spiel
+    // Game Pass: dort IST cod.exe das Spiel
+    L("[STEP] Suche Spielprozess...");
+    const char* proc_names[] = { "cod25-cod.exe", "cod26-cod.exe", "sp26-cod.exe", "cod.exe" };
+    const char* found_proc = nullptr;
+    for (auto pn : proc_names) {
+        DWORD try_pid = 0;
+        if (VMMDLL_PidGetFromName(g_vmm, (LPSTR)pn, &try_pid) && try_pid) {
+            g_pid = try_pid;
+            found_proc = pn;
+            char pb[128]; snprintf(pb, sizeof(pb), "[DMA] Gefunden: %s (PID %lu)", pn, (unsigned long)g_pid);
+            L(pb);
+            break;
+        }
+    }
+    if (!found_proc) { L("[DMA] Kein COD-Prozess gefunden"); return 1; }
+
+    // Modul mit gleichem Namen laden
     L("[STEP] VMMDLL_Map_GetModuleFromNameU...");
     PVMMDLL_MAP_MODULEENTRY mod = nullptr;
-    VMMDLL_Map_GetModuleFromNameU(g_vmm, g_pid, (LPSTR)"cod.exe", &mod, 0);
+    VMMDLL_Map_GetModuleFromNameU(g_vmm, g_pid, (LPSTR)found_proc, &mod, 0);
+    if (!mod) {
+        // Fallback: "cod.exe" als Modulname versuchen (manche Builds)
+        VMMDLL_Map_GetModuleFromNameU(g_vmm, g_pid, (LPSTR)"cod.exe", &mod, 0);
+    }
     if (!mod) { L("[DMA] Modul-Fehler"); return 1; }
     g_base = mod->vaBase; VMMDLL_MemFree(mod);
     L("[STEP] VMMDLL_ProcessGetInformation...");
