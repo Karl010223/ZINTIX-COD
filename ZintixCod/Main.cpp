@@ -182,6 +182,46 @@ static bool safe_read(void* ctx, std::uint64_t addr, void* dst, std::size_t size
     return safe_dma_read(ctx, addr, dst, size) != 0;
 }
 
+// SEH-safe Scatter wrapper — VMMDLL_Scatter kann crashen bei ungültigen Adressen
+static int __declspec(noinline) safe_scatter_execute(VMMDLL_SCATTER_HANDLE h)
+{
+    __try {
+        VMMDLL_Scatter_ExecuteRead(h);
+        return 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH in Scatter_ExecuteRead (0x%08X)\n", GetExceptionCode());
+        return 0;
+    }
+}
+
+static void __declspec(noinline) safe_scatter_close(VMMDLL_SCATTER_HANDLE h)
+{
+    __try {
+        VMMDLL_Scatter_CloseHandle(h);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH in Scatter_Close (0x%08X)\n", GetExceptionCode());
+    }
+}
+
+static VMMDLL_SCATTER_HANDLE __declspec(noinline) safe_scatter_init()
+{
+    __try {
+        return VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH in Scatter_Initialize (0x%08X)\n", GetExceptionCode());
+        return nullptr;
+    }
+}
+
+static void __declspec(noinline) safe_scatter_prep(VMMDLL_SCATTER_HANDLE h, uint64_t addr, DWORD sz, PBYTE dst)
+{
+    __try {
+        VMMDLL_Scatter_PrepareEx(h, addr, sz, dst, nullptr);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        // PrepareEx crashed — skip this entry silently
+    }
+}
+
 static void dma_thread_fn()
 {
     printf("[DMA-Thread] Gestartet\n");
@@ -247,18 +287,18 @@ static void dma_thread_fn()
         struct SlotData { uint8_t valid; uint8_t team; uint64_t pos_ptr; int32_t name_idx; };
         SlotData slots[cod::kMaxSlots] = {};
 
-        auto scatter1 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+        auto scatter1 = safe_scatter_init();
         if (scatter1) {
             for (int i = 0; i < cod::kMaxSlots; ++i) {
                 if (i == snap.local_idx) continue;
                 auto pa = cb + (std::uint64_t)i * cod::player::size;
-                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid, nullptr);
-                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::team, 1, (PBYTE)&slots[i].team, nullptr);
-                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::pos, 8, (PBYTE)&slots[i].pos_ptr, nullptr);
-                VMMDLL_Scatter_PrepareEx(scatter1, pa + cod::player::name_index, 4, (PBYTE)&slots[i].name_idx, nullptr);
+                safe_scatter_prep(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid);
+                safe_scatter_prep(scatter1, pa + cod::player::team, 1, (PBYTE)&slots[i].team);
+                safe_scatter_prep(scatter1, pa + cod::player::pos, 8, (PBYTE)&slots[i].pos_ptr);
+                safe_scatter_prep(scatter1, pa + cod::player::name_index, 4, (PBYTE)&slots[i].name_idx);
             }
-            VMMDLL_Scatter_ExecuteRead(scatter1);
-            VMMDLL_Scatter_CloseHandle(scatter1);
+            safe_scatter_execute(scatter1);
+            safe_scatter_close(scatter1);
         }
 
         // --- Phase 2: pos + name + health + bones nur fuer gueltige Spieler ---
@@ -286,25 +326,25 @@ static void dma_thread_fn()
         };
         DetailData details[cod::kMaxSlots] = {};
 
-        auto scatter2 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+        auto scatter2 = safe_scatter_init();
         if (scatter2) {
             for (int v = 0; v < valid_count; ++v) {
                 auto& vs = valid_slots[v];
                 int i = vs.idx;
-                VMMDLL_Scatter_PrepareEx(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&details[i].pos, nullptr);
+                safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&details[i].pos);
                 if (cod::is_heap(na_base) && slots[i].name_idx >= 0 && slots[i].name_idx < 1000) {
                     auto ne = na_base + (uint64_t)slots[i].name_idx * cod::name_array::size;
-                    VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health, nullptr);
-                    VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name, nullptr);
+                    safe_scatter_prep(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health);
+                    safe_scatter_prep(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name);
                     details[i].health_read = true;
                 }
                 if (cod::is_heap(bone_base)) {
                     auto bp = bone_base + (uint64_t)i * cod::bone::size;
-                    VMMDLL_Scatter_PrepareEx(scatter2, bp + cod::bone::offset, 8, (PBYTE)&details[i].bone_mtx, nullptr);
+                    safe_scatter_prep(scatter2, bp + cod::bone::offset, 8, (PBYTE)&details[i].bone_mtx);
                 }
             }
-            VMMDLL_Scatter_ExecuteRead(scatter2);
-            VMMDLL_Scatter_CloseHandle(scatter2);
+            safe_scatter_execute(scatter2);
+            safe_scatter_close(scatter2);
         }
 
         // --- Phase 3: Bone-Positionen (braucht die mtx-Pointer aus Phase 2) ---
@@ -342,7 +382,7 @@ static void dma_thread_fn()
             }
         }
 
-        auto scatter3 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
+        auto scatter3 = safe_scatter_init();
         bool has_bone_scatter = false;
         if (scatter3) {
             for (int v = 0; v < valid_count; ++v) {
@@ -351,14 +391,14 @@ static void dma_thread_fn()
                 if (!cod::is_heap(mtx)) continue;
                 for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
                     auto entry = mtx + (uint64_t)resolved_bones[b] * 0x20;
-                    VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x0C, 4, (PBYTE)&bone_raw[i][b].x, nullptr);
-                    VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x1C, 4, (PBYTE)&bone_raw[i][b].y, nullptr);
-                    VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x2C, 4, (PBYTE)&bone_raw[i][b].z, nullptr);
+                    safe_scatter_prep(scatter3, entry + 0x0C, 4, (PBYTE)&bone_raw[i][b].x);
+                    safe_scatter_prep(scatter3, entry + 0x1C, 4, (PBYTE)&bone_raw[i][b].y);
+                    safe_scatter_prep(scatter3, entry + 0x2C, 4, (PBYTE)&bone_raw[i][b].z);
                     has_bone_scatter = true;
                 }
             }
-            if (has_bone_scatter) VMMDLL_Scatter_ExecuteRead(scatter3);
-            VMMDLL_Scatter_CloseHandle(scatter3);
+            if (has_bone_scatter) safe_scatter_execute(scatter3);
+            safe_scatter_close(scatter3);
         }
 
         // --- Ergebnis zusammenbauen ---
