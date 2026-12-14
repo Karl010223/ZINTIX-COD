@@ -248,6 +248,9 @@ static void dma_thread_fn()
     fopen_s(&g_dlog, "zintix_dma.log", "w");
     DL("[DMA] loop start");
     DL("[DMA] declaring vars...");
+    // name_index Probe: hier deklarieren damit Scatter1 drauf zugreifen kann
+    static bool name_idx_probed = false;
+    static uintptr_t name_idx_offset = cod::player::name_index;
     std::uint64_t ci = 0, cb = 0;
     DWORD last_decrypt = 0;
     int cycle = 0;
@@ -335,8 +338,6 @@ static void dma_thread_fn()
         }
 
         // --- name_index Offset-Probe: einmal beim Start den richtigen Offset suchen ---
-        static bool name_idx_probed = false;
-        static uintptr_t name_idx_offset = cod::player::name_index;
         if (!name_idx_probed && cycle == 2) {
             // Suche im Player-Struct nach einem int32 im Bereich 0-200
             // Teste Offsets in der Nähe von 0x3038 und an bekannten Stellen
