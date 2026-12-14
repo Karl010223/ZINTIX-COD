@@ -102,20 +102,34 @@ static void dma_thread_fn()
         }
         if (!cod::is_heap(ci) || !cod::is_heap(cb)) { Sleep(10); continue; }
 
-        // RefDef
+        // RefDef + Camera ATOMAR: beide aus dem gleichen Struct = kein Frame-Mismatch.
+        // RefDef.vieworg (0x18) liegt im gleichen Read wie axis (0x24) — wenn plausibel, benutzen.
+        // Fallback: camera_base (separater Read, kann 1 Frame hinterherhaengen).
         auto rp = cod::get_refdef_ptr(dma_read, nullptr, g_base);
+        snap.cam_pos = {}; snap.cam_yaw = 0;
         if (cod::is_heap(rp)) {
             auto rd = cod::rd<cod::RefDef>(dma_read, nullptr, rp);
-            if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
+            if (rd.width > 0 && rd.height > 0) {
+                snap.refdef = rd;
+                // vieworg atomar mit axes gelesen — bevorzugt wenn plausibel
+                if (cod::plausible_pos(rd.vieworg) &&
+                    std::fabs(rd.vieworg.x) < 1e6f && std::fabs(rd.vieworg.y) < 1e6f && std::fabs(rd.vieworg.z) < 1e6f)
+                    snap.cam_pos = rd.vieworg;
+            }
         }
-
-        // Camera
-        snap.cam_pos = {}; snap.cam_yaw = 0;
-        auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
-        if (camBase != 0 && cod::is_heap(camBase)) {
-            auto cam = cod::rd<cod::Vec3>(dma_read, nullptr, camBase + cod::camera::pos);
-            if (cod::plausible_pos(cam)) snap.cam_pos = cam;
-            snap.cam_yaw = cod::rd<cod::Vec2>(dma_read, nullptr, camBase + cod::camera::angles).y;
+        // Fallback: camera_base (separater Pointer, kann aus anderem Frame sein)
+        if (!cod::plausible_pos(snap.cam_pos)) {
+            auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
+            if (camBase != 0 && cod::is_heap(camBase)) {
+                auto cam = cod::rd<cod::Vec3>(dma_read, nullptr, camBase + cod::camera::pos);
+                if (cod::plausible_pos(cam)) snap.cam_pos = cam;
+            }
+        }
+        // Yaw fuer Radar (braucht camera_base, nicht kritisch fuer ESP)
+        {
+            auto camBase = cod::rd<std::uint64_t>(dma_read, nullptr, g_base + cod::camera::base);
+            if (camBase != 0 && cod::is_heap(camBase))
+                snap.cam_yaw = cod::rd<cod::Vec2>(dma_read, nullptr, camBase + cod::camera::angles).y;
         }
 
         // Local
