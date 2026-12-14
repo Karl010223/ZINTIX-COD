@@ -328,14 +328,65 @@ static void dma_thread_fn()
                 safe_scatter_prep(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid);
                 safe_scatter_prep(scatter1, pa + cod::player::team, 1, (PBYTE)&slots[i].team);
                 safe_scatter_prep(scatter1, pa + cod::player::pos, 8, (PBYTE)&slots[i].pos_ptr);
-                safe_scatter_prep(scatter1, pa + cod::player::name_index, 4, (PBYTE)&slots[i].name_idx);
+                safe_scatter_prep(scatter1, pa + name_idx_offset, 4, (PBYTE)&slots[i].name_idx);
             }
             safe_scatter_execute(scatter1);
             safe_scatter_close(scatter1);
         }
 
+        // --- name_index Offset-Probe: einmal beim Start den richtigen Offset suchen ---
+        static bool name_idx_probed = false;
+        static uintptr_t name_idx_offset = cod::player::name_index;
+        if (!name_idx_probed && cycle == 2) {
+            // Suche im Player-Struct nach einem int32 im Bereich 0-200
+            // Teste Offsets in der Nähe von 0x3038 und an bekannten Stellen
+            static const uintptr_t probe_offsets[] = {
+                0x3038, 0x3034, 0x303C, 0x3040, 0x3030, 0x3044, 0x3048, 0x302C,
+                0x3050, 0x3058, 0x3060, 0x3020, 0x3028, 0x3068, 0x3070, 0x3078,
+                0x3010, 0x3018, 0x3000, 0x2FF8, 0x2FF0, 0x3080, 0x3088, 0x3090,
+                // Auch andere bekannte Positionen für name_index in verschiedenen COD-Builds:
+                0x1B10, 0x1B14, 0x1B18, 0x1E10, 0x1E14, 0x26D0, 0x26D4,
+            };
+            int first_valid = -1;
+            for (int s = 0; s < cod::kMaxSlots && first_valid < 0; ++s) {
+                if (slots[s].valid && s != snap.local_idx) first_valid = s;
+            }
+            if (first_valid >= 0) {
+                uint64_t pa = cb + (uint64_t)first_valid * cod::player::size;
+                printf("[PROBE] Suche name_index Offset (Spieler %d bei 0x%llX)...\n", first_valid, (unsigned long long)pa);
+                for (auto off : probe_offsets) {
+                    int32_t val = 0;
+                    safe_read(nullptr, pa + off, &val, 4);
+                    if (val >= 0 && val < 200) {
+                        printf("[PROBE]  0x%04X = %d  <-- gueltig!\n", (unsigned)off, val);
+                        // Prüfe ob der Name im name_array an diesem Index lesbar ist
+                        if (cod::is_heap(na_base)) {
+                            auto ne = na_base + (uint64_t)val * cod::name_array::size;
+                            char test_name[37] = {};
+                            safe_read(nullptr, ne + cod::name_array::entry_name, test_name, 36);
+                            test_name[36] = '\0';
+                            bool has_text = false;
+                            for (int c = 0; c < 36 && test_name[c]; ++c)
+                                if (test_name[c] >= 'A' && test_name[c] <= 'z') { has_text = true; break; }
+                            if (has_text) {
+                                printf("[PROBE]  -> Name: '%s' — TREFFER!\n", test_name);
+                                name_idx_offset = off;
+                                name_idx_probed = true;
+                                break;
+                            } else {
+                                printf("[PROBE]  -> Name leer bei idx %d\n", val);
+                            }
+                        }
+                    }
+                }
+                if (!name_idx_probed) {
+                    printf("[PROBE] Kein gueltiger name_index Offset gefunden, benutze Slot-Index\n");
+                    name_idx_probed = true;
+                }
+            }
+        }
+
         // --- Phase 2: pos + name + health + bones nur fuer gueltige Spieler ---
-        // erst pos_ptrs sammeln, dann scatter
         struct ValidSlot { int idx; uint64_t pa; uint64_t pos_ptr; };
         ValidSlot valid_slots[cod::kMaxSlots];
         int valid_count = 0;
@@ -373,10 +424,9 @@ static void dma_thread_fn()
                 int i = vs.idx;
                 safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&details[i].pos);
                 // Name + Health aus name_array lesen
-                // Erst name_idx versuchen, bei Müll Slot-Index als Fallback (viele Builds: slot == name_idx)
                 if (cod::is_heap(na_base)) {
                     int idx = slots[i].name_idx;
-                    if (idx < 0 || idx >= 1000) idx = i; // Fallback: Slot-Index direkt
+                    if (idx < 0 || idx >= 200) idx = i; // Fallback: Slot-Index
                     auto ne = na_base + (uint64_t)idx * cod::name_array::size;
                     safe_scatter_prep(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health);
                     safe_scatter_prep(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name);
