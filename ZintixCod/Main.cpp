@@ -455,14 +455,20 @@ static void dma_thread_fn()
         }
 
         // --- Ergebnis zusammenbauen ---
+        int dbg_bad_pos = 0, dbg_dead = 0, dbg_far = 0;
         for (int v = 0; v < valid_count; ++v) {
             int i = valid_slots[v].idx;
             auto& pl = snap.players[i];
             auto& d = details[i];
-            if (!cod::plausible_pos(d.pos)) continue;
-            if (d.health_read && d.health <= 0) continue; // tot
+            if (cycle < 2 && v < 3) {
+                char pb[160]; snprintf(pb,sizeof(pb),"[DMA]  raw[%d] pos=(%.1f,%.1f,%.1f) hp=%d hread=%d posptr=0x%llX",
+                    i, d.pos.x, d.pos.y, d.pos.z, d.health, d.health_read?1:0, (unsigned long long)valid_slots[v].pos_ptr);
+                DL(pb);
+            }
+            if (!cod::plausible_pos(d.pos)) { dbg_bad_pos++; continue; }
+            if (d.health_read && d.health <= 0) { dbg_dead++; continue; }
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
-            if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
+            if (dist > (float)zx::i_espdist || dist < 1.0f) { dbg_far++; continue; }
 
             pl.valid = true;
             pl.team = slots[i].team;
@@ -580,9 +586,9 @@ static void dma_thread_fn()
 
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
         if (cycle < 5) {
-            char vb[160]; snprintf(vb,sizeof(vb),"[DMA]  valid=%d cam=(%.0f,%.0f,%.0f) refdef=%dx%d valid_slots=%d players=%d local=%d",
+            char vb[200]; snprintf(vb,sizeof(vb),"[DMA]  valid=%d cam=(%.0f,%.0f,%.0f) refdef=%dx%d slots=%d players=%d (bad_pos=%d dead=%d far=%d)",
                 snap.valid, snap.cam_pos.x, snap.cam_pos.y, snap.cam_pos.z,
-                snap.refdef.width, snap.refdef.height, valid_count, snap.player_count, snap.local_idx);
+                snap.refdef.width, snap.refdef.height, valid_count, snap.player_count, dbg_bad_pos, dbg_dead, dbg_far);
             DL(vb);
         }
         g_front.store(back, std::memory_order_release);
