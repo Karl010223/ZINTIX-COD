@@ -185,6 +185,7 @@ namespace zx {
     inline char  s_load_id[16] = "";        // ID zum Laden eingeben
     inline bool  g_load_pending = false;    // Config-Load angefordert
     inline char  g_load_status[128] = "";   // Status-Text nach Load
+    inline bool  g_save_local_pending = false; // Lokal-Speichern angefordert
     inline bool  g_license_valid = false;
     inline char  g_license_status[256] = "Nicht geprueft";
 
@@ -688,9 +689,8 @@ namespace zx {
             BeginCard("##c5_0_0", "Profile");
             Combo("Profil", &i_profile, i_profile_items, IM_ARRAYSIZE(i_profile_items));
             Input(T("Config-Name", "Config name"), s_cfgname, sizeof(s_cfgname));
-            inline static bool g_save_local_pending = false;
             if (Button(T("Lokal speichern", "Save local"), 1)) {
-                g_save_local_pending = true; // wird in Main.cpp ausgefuehrt
+                g_save_local_pending = true;
             }
             EndCard();
             BeginCard("##c5_0_1", T("Cloud-Configs", "Cloud configs"));
