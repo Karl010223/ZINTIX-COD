@@ -111,6 +111,10 @@ namespace zx {
     inline bool  b_world_names = true;
     inline bool  b_world_dist = true;
     inline int   i_world_font = 12;
+    // Loot-Filter: Raritaeten
+    inline int   i_loot_rarity = 0; // 0=Alle, 1=Common+, 2=Rare+, 3=Epic+, 4=Legendary only
+    inline const char* const i_loot_rarity_items[] = { "Alle", "Common+", "Rare+", "Epic+", "Legendary" };
+    inline bool  b_loot_weapons_only = false; // nur Waffen anzeigen (keine Munition/Cash/Platten)
     inline bool  b_w_crates = true;
     inline float b_w_crates_col[4] = { 0.984f, 0.749f, 0.141f, 1.0f };
     inline bool  b_w_weapons = true;
@@ -175,6 +179,12 @@ namespace zx {
     inline int   i_profile = 0;
     inline const char* const i_profile_items[] = { "Default", "Legit", "Rage", "Custom" };
     inline char  s_cfgname[64] = "my_config";
+    // Cloud-Config-Share
+    inline char  g_share_id[16] = "";       // letzte Share-ID
+    inline bool  g_share_pending = false;   // Config-Upload angefordert
+    inline char  s_load_id[16] = "";        // ID zum Laden eingeben
+    inline bool  g_load_pending = false;    // Config-Load angefordert
+    inline char  g_load_status[128] = "";   // Status-Text nach Load
     inline bool  g_license_valid = false;
     inline char  g_license_status[256] = "Nicht geprueft";
 
@@ -577,6 +587,13 @@ namespace zx {
             Check(T("Distanz anzeigen", "Show distance"), &b_world_dist);
             Slider<int>(T("Textgröße", "Text size"), &i_world_font, 8, 20, "%d px");
             EndCard();
+            BeginCard("##c2_0_f", T("Loot-Filter", "Loot filter"));
+            { const char* it[] = { T("Alle", "All"), "Common+", "Rare+", "Epic+", "Legendary" };
+              Combo(T("Min. Raritaet", "Min. rarity"), &i_loot_rarity, it, IM_ARRAYSIZE(it),
+                T("Zeigt nur Items ab dieser Raritaet", "Shows only items of this rarity or higher")); }
+            Check(T("Nur Waffen", "Weapons only"), &b_loot_weapons_only,
+                T("Versteckt Munition, Cash, Platten etc.", "Hides ammo, cash, plates etc."));
+            EndCard();
             BeginCard("##c2_0_1", T("Welt", "World"));
             CheckColor(T("Kaufstationen", "Buy stations"), &b_w_buystation, b_w_buystation_col);
             CheckColor(T("Fahrzeuge", "Vehicles"), &b_w_vehicles, b_w_vehicles_col);
@@ -671,8 +688,32 @@ namespace zx {
             BeginCard("##c5_0_0", "Profile");
             Combo("Profil", &i_profile, i_profile_items, IM_ARRAYSIZE(i_profile_items));
             Input(T("Config-Name", "Config name"), s_cfgname, sizeof(s_cfgname));
-            if (Button(T("Config speichern", "Save config"), 1)) { /* TODO: Aktion */ }
-            if (Button(T("Config laden", "Load config"))) { /* TODO: Aktion */ }
+            if (Button(T("Lokal speichern", "Save local"), 1)) {
+                config::save_all();
+            }
+            EndCard();
+            BeginCard("##c5_0_1", T("Cloud-Configs", "Cloud configs"));
+            ImGui::TextDisabled("%s", T("Teile deine Config mit anderen Spielern", "Share your config with other players"));
+            // Share: Config hochladen
+            if (Button(T("Config teilen (Share-ID)", "Share config (get ID)"), 1)) {
+                g_share_pending = true;
+                // HTTP POST wird in Main-Loop gemacht (nicht im UI-Thread blockieren)
+            }
+            if (g_share_id[0]) {
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.314f, 0.667f, 1.0f, 1.0f));
+                char share_txt[64]; snprintf(share_txt, sizeof(share_txt), "Share-ID: %s", g_share_id);
+                ImGui::TextUnformatted(share_txt);
+                ImGui::PopStyleColor();
+                ImGui::TextDisabled("%s", T("Andere geben diese ID ein um deine Config zu laden", "Others enter this ID to load your config"));
+            }
+            ImGui::Spacing();
+            // Load: Config per ID laden
+            Input(T("Share-ID eingeben", "Enter share ID"), s_load_id, sizeof(s_load_id));
+            if (Button(T("Config laden (von ID)", "Load config (from ID)"))) {
+                g_load_pending = true;
+            }
+            if (g_load_status[0]) ImGui::TextDisabled("%s", g_load_status);
             EndCard();
             ImGui::TableSetColumnIndex(1);
             BeginCard("##c5_1_0", "Info");

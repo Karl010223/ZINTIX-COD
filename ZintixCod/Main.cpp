@@ -33,6 +33,7 @@
 #include "Fonts/InterMediumData.h"
 #include "Resources/DllExtractor.h"
 #include "Config/LicenseCheck.h"
+#include "Config/CloudConfig.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -670,6 +671,7 @@ int main(int, char**)
 
         ImGui::End();
         if (g_menu) zx::Render();
+        cloudcfg::tick(); // Cloud-Config Share/Load verarbeiten
         ImGui::Render();
         float clr[4] = {0,0,0,0};
         g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);

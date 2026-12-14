@@ -77,9 +77,11 @@ inline void save_all() {
     save_int("radar_size", zx::i_radar_size);
     save_float("radar_zoom", zx::f_radar_zoom);
 
-    // World ESP
+    // World ESP + Loot-Filter
     save_bool("world", zx::b_world);
     save_int("world_dist", zx::i_world_dist);
+    save_int("loot_rarity", zx::i_loot_rarity);
+    save_bool("loot_weapons_only", zx::b_loot_weapons_only);
     save_bool("world_names", zx::b_world_names);
     save_bool("world_dist_label", zx::b_world_dist);
     save_int("world_font", zx::i_world_font);
@@ -209,6 +211,8 @@ inline void load_all() {
     // World ESP
     load_bool("world", zx::b_world);
     load_int("world_dist", zx::i_world_dist);
+    load_int("loot_rarity", zx::i_loot_rarity);
+    load_bool("loot_weapons_only", zx::b_loot_weapons_only);
     load_bool("world_names", zx::b_world_names);
     load_bool("world_dist_label", zx::b_world_dist);
     load_int("world_font", zx::i_world_font);
