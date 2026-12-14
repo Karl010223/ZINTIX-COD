@@ -672,7 +672,20 @@ static void do_aimbot(const FrameSnap& snap)
 LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (ImGui_ImplWin32_WndProcHandler(h, m, w, l)) return 0;
-    if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    if (m == WM_DESTROY) {
+        // Log WARUM das Fenster zerstört wird
+        FILE* wlog = nullptr; fopen_s(&wlog, "zintix_wndproc.log", "a");
+        if (wlog) { fprintf(wlog, "WM_DESTROY received! hwnd=0x%llX\n", (unsigned long long)h); fflush(wlog); fclose(wlog); }
+        printf("[WND] WM_DESTROY received!\n");
+        PostQuitMessage(0); return 0;
+    }
+    if (m == WM_CLOSE) {
+        // Jemand versucht das Fenster zu schließen — IGNORIEREN
+        FILE* wlog = nullptr; fopen_s(&wlog, "zintix_wndproc.log", "a");
+        if (wlog) { fprintf(wlog, "WM_CLOSE BLOCKED! hwnd=0x%llX\n", (unsigned long long)h); fflush(wlog); fclose(wlog); }
+        printf("[WND] WM_CLOSE blocked!\n");
+        return 0; // NICHT an DefWindowProc weiterleiten (die ruft DestroyWindow auf)
+    }
     if (m == WM_NCHITTEST) return g_menu ? HTCLIENT : HTTRANSPARENT;
     return DefWindowProcW(h, m, w, l);
 }
