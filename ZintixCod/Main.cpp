@@ -370,6 +370,8 @@ static void do_aimbot(const FrameSnap& snap)
     float smooth = (float)wp.smooth * 0.01f;
     float d = std::sqrt(dx*dx + dy*dy);
     float scale = speed / (1.0f + d * smooth * 0.05f);
+    // Sensi-Faktor: skaliert Aimbot-Bewegung an Game-Sensitivitaet
+    scale *= zx::f_sens_factor;
     dx *= scale;
     dy *= scale;
 
@@ -647,7 +649,15 @@ int main(int, char**)
             }
 
             if (zx::b_radar) {
-                float rr = (float)zx::i_radar_size * 0.5f, rx = 20+rr, ry = 20+rr;
+                // Radar automatisch an Minimap-Position angepasst (COD/Warzone)
+                // Minimap oben links, skaliert mit Aufloesung
+                const float scale = (float)g_screen_h / 1080.0f;
+                const float map_size = 164.0f * scale; // Minimap-Groesse
+                const float map_x = 30.0f * scale;     // Minimap X-Offset
+                const float map_y = 44.0f * scale;     // Minimap Y-Offset
+                float rr = map_size * 0.5f;
+                float rx = map_x + rr;
+                float ry = map_y + rr;
                 esp::draw_radar_bg(dl, rx, ry, rr);
                 for (int i = 0; i < cod::kMaxSlots; ++i) {
                     if (!snap.players[i].valid) continue;

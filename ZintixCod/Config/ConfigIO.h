@@ -12,6 +12,10 @@ inline void save_all() {
     // Sprache
     save_int("lang", zx::g_lang);
 
+    // Sensitivitaet
+    save_float("game_sens", zx::f_game_sens);
+    save_float("game_ads_mult", zx::f_game_ads_mult);
+
     // Aimbot
     save_bool("aimbot", zx::b_aimbot);
     save_int("aimkey", zx::i_aimkey);
@@ -136,6 +140,11 @@ inline void load_all() {
     load_int("lang", zx::g_lang);
 
     // Aimbot
+    // Sensitivitaet
+    load_float("game_sens", zx::f_game_sens);
+    load_float("game_ads_mult", zx::f_game_ads_mult);
+    zx::calc_sens_factor();
+
     load_bool("aimbot", zx::b_aimbot);
     load_int("aimkey", zx::i_aimkey);
     load_int("aim_fov", zx::i_aim_fov);

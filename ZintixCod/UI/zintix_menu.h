@@ -57,6 +57,18 @@ namespace zx {
     // Aktives Profil (Shortcut fuer Aimbot-Code)
     inline WeaponProfile& active_wp() { return weapon_profiles[i_active_weapon]; }
 
+    // ── Sensitivitaet ──
+    inline float f_game_sens = 5.0f;       // Game-Sensi (1-20, COD default 5)
+    inline float f_game_ads_mult = 1.0f;   // ADS-Multiplikator (0.5-1.5)
+    inline bool  b_sens_synced = false;     // true wenn aus Game ausgelesen
+    inline float f_sens_factor = 1.0f;     // berechneter Faktor fuer Aimbot
+
+    inline void calc_sens_factor() {
+        // Aimbot-Geschwindigkeit wird mit Sensi-Faktor skaliert
+        // Referenz: Sensi 5 = Faktor 1.0
+        f_sens_factor = 5.0f / (f_game_sens > 0.1f ? f_game_sens : 5.0f);
+    }
+
     // Legacy-Kompatibilitaet (liest aus aktivem Profil)
     inline int   i_smooth_mode = 0;
     inline const char* const i_smooth_mode_items[] = { "Advanced", "Basic", "Aim path" };
@@ -489,6 +501,28 @@ namespace zx {
                 }
             }
             EndCard();
+            BeginCard("##c0_1_sens", T("Sensitivitaet", "Sensitivity"));
+            {
+                if (b_sens_synced) {
+                    Status(T("Sensi-Sync", "Sens sync"), 2, T("Aus Game ausgelesen", "Read from game"));
+                } else {
+                    Status(T("Sensi-Sync", "Sens sync"), 0, T("Manuell", "Manual"));
+                }
+                bool sens_changed = false;
+                sens_changed |= Slider<float>(T("Game-Sensi", "Game sens"), &f_game_sens, 1.0f, 20.0f, "%.1f",
+                    T("Deine Maus-Sensitivitaet im Spiel", "Your in-game mouse sensitivity"));
+                sens_changed |= Slider<float>(T("ADS-Multiplikator", "ADS multiplier"), &f_game_ads_mult, 0.3f, 1.5f, "%.2f x",
+                    T("Multiplikator beim Zielen (ADS)", "Multiplier when aiming down sights"));
+                if (sens_changed) calc_sens_factor();
+                ImGui::TextDisabled("Faktor: %.2f x", f_sens_factor);
+                if (Button(T("Aus Game auslesen", "Read from game"), 1)) {
+                    // shortcut: Sensi-Offset noch nicht vorhanden (braucht Vyper-Dumper)
+                    // Wenn Offset da: liest cl_sensitivity aus Game-Memory
+                    b_sens_synced = false; // wird true wenn Offset verfuegbar
+                    ImGui::TextDisabled("%s", T("Offset fuer Sensi noch nicht verfuegbar", "Sens offset not yet available"));
+                }
+            }
+            EndCard();
             // Aktive Werte aus Profil in Legacy-Variablen synchronisieren
             { auto& wp = active_wp(); i_smooth = wp.smooth; i_rcs = wp.rcs; i_aimspeed = wp.speed; }
             ImGui::EndTable();
@@ -522,8 +556,9 @@ namespace zx {
             Slider<float>(T("Skeleton-Dicke", "Skeleton thickness"), &f_skel_thick, 0.5f, 5.0f, "%.1f px");
             EndCard();
             BeginCard("##c1_1_1", "Radar");
-            Check("2D-Radar", &b_radar);
-            Slider<int>(T("Radar-Größe", "Radar size"), &i_radar_size, 120, 400, "%d px");
+            Check(T("Minimap-Overlay", "Minimap overlay"), &b_radar,
+                T("Zeigt Spieler auf der Minimap", "Shows players on minimap"));
+            ImGui::TextDisabled("%s", T("Passt sich automatisch an die Game-Minimap an", "Auto-fits to game minimap"));
             Slider<float>(T("Radar-Zoom", "Radar zoom"), &f_radar_zoom, 0.5f, 4.0f, "%.1f x");
             EndCard();
             ImGui::EndTable();
