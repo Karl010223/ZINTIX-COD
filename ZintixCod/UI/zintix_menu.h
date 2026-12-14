@@ -567,15 +567,8 @@ namespace zx {
     }
 
     // Ein draggable Label: returns true wenn gerade gehovered
-    // Default-Offsets fuer Rechtsklick-Reset
-    static constexpr float DEF_NAME_OX = 0.0f,  DEF_NAME_OY = -0.12f;
-    static constexpr float DEF_DIST_OX = 0.0f,  DEF_DIST_OY = 1.06f;
-    static constexpr float DEF_WEAPON_OX = 0.0f, DEF_WEAPON_OY = 1.15f;
-    static constexpr float DEF_HEALTH_OX = -0.30f, DEF_HEALTH_OY = 0.5f;
-
     inline bool DragLabel(ImDrawList* dl, int id, const char* txt, ImU32 col,
-        float& ox, float& oy, float def_ox, float def_oy,
-        float cx, float head_y, float box_h,
+        float& ox, float& oy, float cx, float head_y, float box_h,
         const ImVec2& area_min, const ImVec2& area_max)
     {
         const ImVec2 sz = ImGui::CalcTextSize(txt);
@@ -585,9 +578,6 @@ namespace zx {
         const ImVec2 mouse = ImGui::GetMousePos();
         bool hovered = mouse.x >= px - 4 && mouse.x <= px + sz.x + 4 &&
                        mouse.y >= py - 4 && mouse.y <= py + sz.y + 4;
-
-        // Rechtsklick = Reset dieses Element
-        if (hovered && ImGui::IsMouseClicked(1)) { ox = def_ox; oy = def_oy; }
 
         // Drag-Logik
         if (hovered && ImGui::IsMouseClicked(0) && g_drag_id == -1) g_drag_id = id;
@@ -628,9 +618,6 @@ namespace zx {
         const ImVec2 mouse = ImGui::GetMousePos();
         bool hovered = mouse.x >= px - 6 && mouse.x <= px + bar_w + 6 &&
                        mouse.y >= py - 4 && mouse.y <= py + bar_h + 4;
-
-        // Rechtsklick = Reset
-        if (hovered && ImGui::IsMouseClicked(1)) { ox = DEF_HEALTH_OX; oy = DEF_HEALTH_OY; }
 
         if (hovered && ImGui::IsMouseClicked(0) && g_drag_id == -1) g_drag_id = 99;
         if (g_drag_id == 99) {
@@ -677,59 +664,7 @@ namespace zx {
         const ImU32 col_skel = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_skel_col[0], b_esp_skel_col[1], b_esp_skel_col[2], b_esp_skel_col[3]));
         const ImU32 col_weap = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_weapon_col[0], b_esp_weapon_col[1], b_esp_weapon_col[2], b_esp_weapon_col[3]));
 
-        // --- Ghost-Player im Hintergrund (weiter weg, kleiner, halbtransparent) ---
-        {
-            const float gs = 0.4f; // 40% Groesse
-            const float gcx = area_min.x + avail_w * 0.78f;
-            const float gbh = box_h * gs;
-            const float gbw = gbh * 0.42f;
-            const float ghy = head_y + box_h * (1.0f - gs) * 0.7f;
-            const float gfy = ghy + gbh;
-            const ImU32 gcol = IM_COL32((int)(col_hidden[0] * 255), (int)(col_hidden[1] * 255), (int)(col_hidden[2] * 255), 100);
-            // ghost box (corner style, faded)
-            if (b_esp_box) {
-                float gl = (gbw < gbh ? gbw : gbh) * 0.25f;
-                ImU32 gbg = IM_COL32(0, 0, 0, 60);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, ghy), ImVec2(gcx - gbw * 0.5f + gl, ghy), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, ghy), ImVec2(gcx - gbw * 0.5f, ghy + gl), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, ghy), ImVec2(gcx + gbw * 0.5f - gl, ghy), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, ghy), ImVec2(gcx + gbw * 0.5f, ghy + gl), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, gfy), ImVec2(gcx - gbw * 0.5f + gl, gfy), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, gfy), ImVec2(gcx - gbw * 0.5f, gfy - gl), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, gfy), ImVec2(gcx + gbw * 0.5f - gl, gfy), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, gfy), ImVec2(gcx + gbw * 0.5f, gfy - gl), gbg, 2.0f);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, ghy), ImVec2(gcx - gbw * 0.5f + gl, ghy), gcol, 1.0f);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, ghy), ImVec2(gcx - gbw * 0.5f, ghy + gl), gcol, 1.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, ghy), ImVec2(gcx + gbw * 0.5f - gl, ghy), gcol, 1.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, ghy), ImVec2(gcx + gbw * 0.5f, ghy + gl), gcol, 1.0f);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, gfy), ImVec2(gcx - gbw * 0.5f + gl, gfy), gcol, 1.0f);
-                dl->AddLine(ImVec2(gcx - gbw * 0.5f, gfy), ImVec2(gcx - gbw * 0.5f, gfy - gl), gcol, 1.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, gfy), ImVec2(gcx + gbw * 0.5f - gl, gfy), gcol, 1.0f);
-                dl->AddLine(ImVec2(gcx + gbw * 0.5f, gfy), ImVec2(gcx + gbw * 0.5f, gfy - gl), gcol, 1.0f);
-            }
-            // ghost healthbar
-            if (b_esp_health) {
-                float ghx = gcx + f_health_ox * gbh - 1.0f;
-                float ghy2 = ghy + (f_health_oy - 0.36f) * gbh;
-                float ghh = gbh * 0.5f;
-                dl->AddRectFilled(ImVec2(ghx, ghy2), ImVec2(ghx + 2, ghy2 + ghh), IM_COL32(0, 0, 0, 80), 1.0f);
-                dl->AddRectFilled(ImVec2(ghx, ghy2 + ghh * 0.4f), ImVec2(ghx + 2, ghy2 + ghh), IM_COL32(255, 80, 50, 100));
-            }
-            // ghost labels (not draggable, just show position)
-            auto ghost_text = [&](const char* txt, ImU32 tc, float gox, float goy) {
-                const ImVec2 sz = ImGui::CalcTextSize(txt);
-                float tx = gcx + gox * gbh - sz.x * 0.5f;
-                float ty = ghy + goy * gbh - sz.y * 0.5f;
-                dl->AddText(ImVec2(tx, ty), IM_COL32(0, 0, 0, 80), txt);
-                dl->AddText(ImVec2(tx + 0.5f, ty + 0.5f), (tc & 0x00FFFFFF) | 0x50000000, txt);
-            };
-            if (b_esp_name) ghost_text("Enemy_Far", IM_COL32(207, 228, 255, 255), f_name_ox, f_name_oy);
-            if (b_esp_dist) ghost_text("187m", IM_COL32(200, 200, 200, 255), f_dist_ox, f_dist_oy);
-            // "187m" distance label below ghost
-            prev_text(dl, gcx - 10, gfy + 6, IM_COL32(255, 255, 255, 30), "187m");
-        }
-
-        // --- Snapline (main player) ---
+        // --- Snapline ---
         if (b_esp_snap) {
             ImU32 sc = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_snap_col[0], b_esp_snap_col[1], b_esp_snap_col[2], 0.5f));
             dl->AddLine(ImVec2(cx, area_max.y), ImVec2(cx, feet_y), IM_COL32(0, 0, 0, 30), 2.0f);
@@ -794,11 +729,11 @@ namespace zx {
             }
         }
 
-        // --- Draggable Labels (Rechtsklick = Reset einzelnes Element) ---
+        // --- Draggable Labels ---
         if (b_esp_health) DragHealthBar(dl, f_health_ox, f_health_oy, cx, head_y, box_h, box_w);
-        if (b_esp_name)   DragLabel(dl, 0, "Player_XYZ", col_name_c, f_name_ox, f_name_oy, DEF_NAME_OX, DEF_NAME_OY, cx, head_y, box_h, area_min, area_max);
-        if (b_esp_dist)   DragLabel(dl, 1, "42m", IM_COL32(200, 200, 200, 230), f_dist_ox, f_dist_oy, DEF_DIST_OX, DEF_DIST_OY, cx, head_y, box_h, area_min, area_max);
-        if (b_esp_weapon) DragLabel(dl, 2, "M4A1", col_weap, f_weapon_ox, f_weapon_oy, DEF_WEAPON_OX, DEF_WEAPON_OY, cx, head_y, box_h, area_min, area_max);
+        if (b_esp_name)   DragLabel(dl, 0, "Player_XYZ", col_name_c, f_name_ox, f_name_oy, cx, head_y, box_h, area_min, area_max);
+        if (b_esp_dist)   DragLabel(dl, 1, "42m", IM_COL32(200, 200, 200, 230), f_dist_ox, f_dist_oy, cx, head_y, box_h, area_min, area_max);
+        if (b_esp_weapon) DragLabel(dl, 2, "M4A1", col_weap, f_weapon_ox, f_weapon_oy, cx, head_y, box_h, area_min, area_max);
     }
 
     // ── Tab: Visuals ───────────────────────────────────────────
@@ -815,7 +750,7 @@ namespace zx {
             dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + preview_h), IM_COL32(8, 12, 22, 220), 6.0f);
             dl->AddRect(p, ImVec2(p.x + avail, p.y + preview_h), IM_COL32(30, 50, 80, 100), 6.0f);
             // hint text
-            const char* hint = T("Links ziehen  |  Rechtsklick = Reset", "Left drag to move  |  Right-click = reset");
+            const char* hint = T("Elemente mit der Maus verschieben", "Drag elements with mouse");
             const ImVec2 hs = ImGui::CalcTextSize(hint);
             dl->AddText(ImVec2(p.x + (avail - hs.x) * 0.5f, p.y + preview_h - 18), IM_COL32(255, 255, 255, 40), hint);
             // draw preview
