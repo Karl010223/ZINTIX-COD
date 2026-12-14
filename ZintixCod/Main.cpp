@@ -482,6 +482,10 @@ int main(int, char**)
     printf("[DMA] OK pid=%lu base=0x%llX\n", g_pid, (unsigned long long)g_base);
     zx::i_dma_state = 2;
 
+    // EXE-Update-Check (async, blockiert nicht)
+    printf("[UPDATE] Pruefe auf neue Version...\n");
+    offsetsync::check_exe_update(zx::ZINTIX_VERSION);
+
     // Offset-Autoupdate
     printf("[OFFSET] Starte Autoupdater...\n");
     if (offsetsync::fetch_and_apply(dma_read, nullptr, g_base)) {

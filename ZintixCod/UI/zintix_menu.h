@@ -16,6 +16,9 @@
 
 namespace zx {
 
+    // ── Version ──
+    inline const char* ZINTIX_VERSION = "1.0.0";
+
     // ── Sprache (0 = Deutsch, 1 = English) — umschaltbar oben rechts im Menü ──
     inline int g_lang = 0;
     inline const char* T(const char* de, const char* en) { return g_lang ? en : de; }
@@ -620,6 +623,21 @@ namespace zx {
 
     // ── Tab: Miscellaneous ─────────────────────────────────────
     inline void Tab3() {
+        // Update-Banner (gelb, volle Breite)
+        if (offsetsync::g_update_available) {
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.9f, 0.7f, 0.1f, 0.15f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.9f, 0.7f, 0.1f, 0.5f));
+            ImGui::BeginChild("##update_banner", ImVec2(0, 52), true);
+            ImGui::TextColored(ImVec4(1.f, 0.85f, 0.2f, 1.f), "  %s %s %s!",
+                T("Update verfuegbar:", "Update available:"), "v", offsetsync::g_update_version);
+            ImGui::SameLine(ImGui::GetWindowWidth() - 130);
+            if (ImGui::Button(T("Herunterladen", "Download"), ImVec2(120, 28))) {
+                ShellExecuteA(nullptr, "open", offsetsync::g_update_url, nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor(2);
+            ImGui::Spacing();
+        }
         if (ImGui::BeginTable("##cols3", 2, ImGuiTableFlags_None)) {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);

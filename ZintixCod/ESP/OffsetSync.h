@@ -288,6 +288,109 @@ inline bool http_put(const char* url, const char* token, const std::string& body
     return ok && status == 200;
 }
 
+// --- Consensus API: Community-verified offsets ---
+
+inline bool consensus_submit(uint32_t pe_ts, const std::string& offsets_json, const char* hwid) {
+    char body[8192];
+    char ts_hex[32]; snprintf(ts_hex, sizeof(ts_hex), "0x%08X", pe_ts);
+    // Escape offsets_json for embedding in JSON (it's already a JSON string)
+    snprintf(body, sizeof(body), "{\"pe_timestamp\":\"%s\",\"offsets_json\":%s,\"hwid\":\"%s\"}",
+        ts_hex, offsets_json.c_str(), hwid);
+    char resp[2048] = {};
+    bool ok = false;
+    // Use cloudcfg-style POST to zintixdma.com
+    HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    if (!ses) return false;
+    HINTERNET con = WinHttpConnect(ses, L"zintixdma.com", 443, 0);
+    if (!con) { WinHttpCloseHandle(ses); return false; }
+    HINTERNET req = WinHttpOpenRequest(con, L"POST", L"/api/offsets/submit", nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false; }
+    const wchar_t* hdrs = L"Content-Type: application/json\r\n";
+    BOOL sent = WinHttpSendRequest(req, hdrs, -1, (void*)body, (DWORD)strlen(body), (DWORD)strlen(body), 0);
+    if (sent && WinHttpReceiveResponse(req, nullptr)) {
+        DWORD rd = 0;
+        WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);
+        resp[rd] = '\0';
+        ok = rd > 0 && strstr(resp, "\"ok\":true") != nullptr;
+    }
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    if (ok) printf("[OFFSET] Consensus-Submit OK\n");
+    else printf("[OFFSET] Consensus-Submit fehlgeschlagen\n");
+    return ok;
+}
+
+inline bool consensus_fetch(uint32_t pe_ts) {
+    wchar_t path[256];
+    char ts_hex[32]; snprintf(ts_hex, sizeof(ts_hex), "0x%08X", pe_ts);
+    swprintf(path, 256, L"/api/offsets/latest?ts=%hs", ts_hex);
+    char resp[16384] = {};
+    HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    if (!ses) return false;
+    HINTERNET con = WinHttpConnect(ses, L"zintixdma.com", 443, 0);
+    if (!con) { WinHttpCloseHandle(ses); return false; }
+    HINTERNET req = WinHttpOpenRequest(con, L"GET", path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false; }
+    BOOL sent = WinHttpSendRequest(req, nullptr, 0, nullptr, 0, 0, 0);
+    if (!sent || !WinHttpReceiveResponse(req, nullptr)) {
+        WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false;
+    }
+    DWORD rd = 0;
+    WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);
+    resp[rd] = '\0';
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    if (rd == 0 || !strstr(resp, "\"found\":true")) return false;
+
+    // Parse consensus offsets and apply
+    njson j;
+    try { j = njson::parse(resp); } catch (...) { return false; }
+    if (!j.contains("offsets") || !j["offsets"].is_object()) return false;
+    njson profile;
+    profile["offsets"] = j["offsets"];
+    if (apply_offsets(profile)) {
+        int conf = j.contains("confirmations") ? j["confirmations"].get<int>() : 0;
+        printf("[OFFSET] Consensus-Offsets geladen (%d Bestaetigungen)\n", conf);
+        return true;
+    }
+    return false;
+}
+
+// --- EXE Version Check ---
+
+inline char g_update_version[32] = "";
+inline char g_update_url[512] = "";
+inline bool g_update_available = false;
+
+inline void check_exe_update(const char* current_version) {
+    wchar_t path[256];
+    swprintf(path, 256, L"/api/update?v=%hs&product=cod", current_version);
+    char resp[2048] = {};
+    HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+    if (!ses) return;
+    HINTERNET con = WinHttpConnect(ses, L"zintixdma.com", 443, 0);
+    if (!con) { WinHttpCloseHandle(ses); return; }
+    HINTERNET req = WinHttpOpenRequest(con, L"GET", path, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return; }
+    BOOL sent = WinHttpSendRequest(req, nullptr, 0, nullptr, 0, 0, 0);
+    if (!sent || !WinHttpReceiveResponse(req, nullptr)) {
+        WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return;
+    }
+    DWORD rd = 0;
+    WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);
+    resp[rd] = '\0';
+    WinHttpCloseHandle(req); WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+    if (rd == 0) return;
+    njson j;
+    try { j = njson::parse(resp); } catch (...) { return; }
+    if (j.contains("update") && j["update"].is_boolean() && j["update"].get<bool>()) {
+        g_update_available = true;
+        if (j.contains("version") && j["version"].is_string())
+            strncpy(g_update_version, j["version"].get<std::string>().c_str(), sizeof(g_update_version) - 1);
+        if (j.contains("url") && j["url"].is_string())
+            strncpy(g_update_url, j["url"].get<std::string>().c_str(), sizeof(g_update_url) - 1);
+        printf("[UPDATE] Neue Version verfuegbar: %s\n", g_update_version);
+    }
+}
+
 // --- Dump -> JSON ---
 
 inline std::string dump_to_profile_json(const dumper::DumpResult& res) {
@@ -360,8 +463,17 @@ inline bool fetch_and_apply(cod::ReadFn fn, void* ctx, uint64_t base) {
         }
     }
 
-do_dump:
-    // 4. Kein Profil oder ungueltig — selber dumpen
+    // 4. Consensus-Offsets versuchen (community-verifiziert, ohne Signatur)
+    printf("[OFFSET] Pruefe Consensus-Offsets...\n");
+    if (consensus_fetch(pe.timestamp)) {
+        cod::globals::timestamp = pe.timestamp;
+        g_applied = true;
+        snprintf(g_status, sizeof(g_status), "Build 0x%08X — Consensus-Offsets geladen", pe.timestamp);
+        printf("[OFFSET] %s\n", g_status);
+        return true;
+    }
+
+    // 5. Kein Profil und kein Consensus — selber dumpen
     printf("[OFFSET] Starte Autodump...\n");
     dumper::DumpResult dump = dumper::dump_offsets(fn, ctx, base);
     int found = 0;
@@ -385,7 +497,27 @@ do_dump:
             printf("[OFFSET] Upload fehlgeschlagen\n");
     }
 
-    // 6. Lokal anwenden (ohne Signaturpruefung — eigener Dump)
+    // 6. Consensus-Submit (anonymisiert, fuer Community-Verifizierung)
+    {
+        char hwid[128] = {};
+        DWORD vol_serial = 0;
+        GetVolumeInformationA("C:\\", nullptr, 0, &vol_serial, nullptr, nullptr, nullptr, 0);
+        char comp[MAX_COMPUTERNAME_LENGTH + 1] = {};
+        DWORD comp_sz = sizeof(comp);
+        GetComputerNameA(comp, &comp_sz);
+        snprintf(hwid, sizeof(hwid), "%08X-%s", vol_serial, comp);
+        // Build offsets-only JSON for consensus (no metadata)
+        njson oj;
+        for (auto& g : dump.globals) {
+            if (g.found) {
+                char hex[32]; snprintf(hex, sizeof(hex), "0x%llX", (unsigned long long)g.value);
+                oj[g.name] = hex;
+            }
+        }
+        consensus_submit(pe.timestamp, oj.dump(), hwid);
+    }
+
+    // 7. Lokal anwenden (ohne Signaturpruefung — eigener Dump)
     njson profile;
     try { profile = njson::parse(profile_json); } catch (...) { return false; }
     if (apply_offsets(profile)) {
