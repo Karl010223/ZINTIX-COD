@@ -59,6 +59,7 @@
     <ClInclude Include="ESP\ConfigSync.h" />
     <ClInclude Include="Config\ConfigFile.h" />
     <ClInclude Include="Config\ConfigIO.h" />
+    <ClInclude Include="Config\LicenseCheck.h" />
     <ClInclude Include="Dumper\PatternScan.h" />
     <ClInclude Include="Dumper\OffsetDumper.h" />
     <ClCompile Include="Dumper\DumperMain.cpp">

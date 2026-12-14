@@ -135,6 +135,8 @@ namespace zx {
     inline int   i_profile = 0;
     inline const char* const i_profile_items[] = { "Default", "Legit", "Rage", "Custom" };
     inline char  s_cfgname[64] = "my_config";
+    inline bool  g_license_valid = false;
+    inline char  g_license_status[256] = "Nicht geprueft";
 
     // ── Theme-Farben für eigene Widgets ─────────────────────────
     inline ImU32 ColAccent  = IM_COL32(80, 170, 255, 255);
@@ -576,8 +578,11 @@ namespace zx {
             EndCard();
             ImGui::TableSetColumnIndex(1);
             BeginCard("##c5_1_0", "Info");
-            ImGui::TextDisabled("%s", "Zintix · Call of Duty · Build 1.0");
-            Label(T("Lizenz", "License")); ImGui::ProgressBar(0.72f, ImVec2(-FLT_MIN, 6.0f), "");
+            ImGui::TextDisabled("%s", "ZINTIX · Call of Duty");
+            Status(T("Lizenz", "License"), g_license_valid ? 2 : 0, g_license_status);
+            if (Button(T("Dashboard oeffnen", "Open Dashboard"), 1)) {
+                ShellExecuteA(nullptr, "open", "https://zintixdma.com/dashboard", nullptr, nullptr, SW_SHOWNORMAL);
+            }
             if (Button("Unload", 2)) { /* TODO: Aktion */ }
             EndCard();
             ImGui::EndTable();

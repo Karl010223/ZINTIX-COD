@@ -32,6 +32,7 @@
 #include "Config/ConfigIO.h"
 #include "Fonts/InterMediumData.h"
 #include "Resources/DllExtractor.h"
+#include "Config/LicenseCheck.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -403,6 +404,23 @@ int main(int, char**)
     int sx = 0, sy = 0;
     if (GetSystemMetrics(SM_CMONITORS) > 1) { sx = g_screen_w; g_screen_w = 1920; g_screen_h = 1080; }
     printf("[MONITOR] %dx%d at (%d,%d)\n", g_screen_w, g_screen_h, sx, sy);
+
+    // Lizenz-Check (ohne gueltigen Key kein Start)
+    printf("[LICENSE] Pruefe Lizenz...\n");
+    if (!license::verify()) {
+        printf("\n========================================\n");
+        printf("  LIZENZ UNGUELTIG: %s\n", license::g_status);
+        printf("  Stelle sicher dass zintix_tokens.ini\n");
+        printf("  neben der EXE liegt mit:\n");
+        printf("  license_key=ZNTX-COD-XXXX-XXXX-XXXX-XXXX\n");
+        printf("========================================\n");
+        printf("\nDruecke ENTER zum Beenden...\n");
+        getchar();
+        return 1;
+    }
+    printf("[LICENSE] %s\n", license::g_status);
+    zx::g_license_valid = true;
+    strncpy_s(zx::g_license_status, license::g_status, sizeof(zx::g_license_status) - 1);
 
     printf("[DMA] Verbinde...\n");
     LPSTR args[] = { (LPSTR)"", (LPSTR)"-device", (LPSTR)"fpga://algo=0" };
