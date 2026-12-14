@@ -472,6 +472,12 @@ static void dma_loop_inner()
                 if (d.name[c] < 32 || d.name[c] > 126) { d.name[c] = '\0'; break; }
             memcpy(pl.name, d.name, 37);
 
+            if (cycle < 3 && snap.player_count < 3) {
+                char pb[192]; snprintf(pb,sizeof(pb),"[DMA]  player[%d] dist=%.0f hp=%d name='%s' name_idx=%d health_read=%d",
+                    i, dist, pl.health, pl.name, slots[i].name_idx, d.health_read?1:0);
+                DL(pb);
+            }
+
             // Bones
             pl.has_bones = false;
             if (cod::is_heap(d.bone_mtx)) {
@@ -570,9 +576,9 @@ static void dma_loop_inner()
 
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
         if (cycle < 5) {
-            char vb[128]; snprintf(vb,sizeof(vb),"[DMA]  valid=%d cam=(%.0f,%.0f,%.0f) refdef=%dx%d players=%d",
+            char vb[160]; snprintf(vb,sizeof(vb),"[DMA]  valid=%d cam=(%.0f,%.0f,%.0f) refdef=%dx%d valid_slots=%d players=%d local=%d",
                 snap.valid, snap.cam_pos.x, snap.cam_pos.y, snap.cam_pos.z,
-                snap.refdef.width, snap.refdef.height, snap.player_count);
+                snap.refdef.width, snap.refdef.height, valid_count, snap.player_count, snap.local_idx);
             DL(vb);
         }
         g_front.store(back, std::memory_order_release);
