@@ -234,14 +234,12 @@ inline void draw_plates(ImDrawList* dl, const Box2D& b, int plates, ImU32 col)
 	}
 }
 
-// text mit 4-dir outline fuer pixel-perfect lesbarkeit (blur.gg style)
+// text mit 2-pass outline: diagonal shadow + fill (3 calls statt 5, fast gleiche Qualitaet)
 inline void draw_text_outline(ImDrawList* dl, float x, float y, ImU32 col, const char* text)
 {
 	const ImU32 bg = IM_COL32(0, 0, 0, 220);
-	dl->AddText(ImVec2(x - 1, y), bg, text);
-	dl->AddText(ImVec2(x + 1, y), bg, text);
-	dl->AddText(ImVec2(x, y - 1), bg, text);
-	dl->AddText(ImVec2(x, y + 1), bg, text);
+	dl->AddText(ImVec2(x - 1, y - 1), bg, text);
+	dl->AddText(ImVec2(x + 1, y + 1), bg, text);
 	dl->AddText(ImVec2(x, y), col, text);
 }
 

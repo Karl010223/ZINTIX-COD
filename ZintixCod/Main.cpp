@@ -382,16 +382,23 @@ static void dma_thread_fn()
             ++snap.player_count;
         }
 
-        // --- World ESP: Loot + Entities im DMA-Thread cachen ---
-        snap.world_count = 0;
-        if (zx::b_world && snap.valid) {
+        // --- World ESP: nur alle 500ms refreshen (teuer: 6000+ reads) ---
+        static DWORD last_world_read = 0;
+        static WorldItem world_cache[FrameSnap::MAX_WORLD]{};
+        static int world_cache_count = 0;
+        const DWORD now_dma = GetTickCount();
+        const bool world_refresh = (now_dma - last_world_read >= 500);
+
+        if (world_refresh && zx::b_world && snap.valid) {
+            last_world_read = now_dma;
+            world_cache_count = 0;
             const cod::Vec3& worg = snap.cam_pos;
             const float max_wd = (float)zx::i_world_dist;
 
             // Loot-Array lesen (batch: gueltige Items sammeln, dann Positionen lesen)
             const uint64_t loot_base = cod::rd<uint64_t>(dma_read, nullptr, g_base + cod::loot::ptr);
             if (cod::is_heap(loot_base)) {
-                for (int li = 0; li < 4096 && snap.world_count < FrameSnap::MAX_WORLD; ++li) {
+                for (int li = 0; li < 4096 && world_cache_count < FrameSnap::MAX_WORLD; ++li) {
                     const uint64_t entry = loot_base + (uint64_t)li * cod::loot::size;
                     const auto v1 = cod::rd<uint8_t>(dma_read, nullptr, entry + cod::loot::valid1);
                     const auto v2 = cod::rd<uint8_t>(dma_read, nullptr, entry + cod::loot::valid2);
@@ -401,9 +408,8 @@ static void dma_thread_fn()
                     const float dist = cod::dist_m(worg, pos);
                     if (dist > max_wd) continue;
                     const auto iid = cod::rd<uint16_t>(dma_read, nullptr, entry + 0x240);
-                    auto& w = snap.world[snap.world_count];
+                    auto& w = world_cache[world_cache_count];
                     w.pos = pos; w.dist = dist; w.item_id = iid; w.type = 0;
-                    // Classify
                     if (iid >= 100)      { strncpy(w.label, "Weapon", 15); if (!zx::b_w_weapons) continue; }
                     else if (iid >= 51 && iid <= 70)  { strncpy(w.label, "Ammo", 15);   if (!zx::b_w_ammo) continue; }
                     else if (iid >= 71 && iid <= 80)  { strncpy(w.label, "Cash", 15);   if (!zx::b_w_cash) continue; }
@@ -412,12 +418,12 @@ static void dma_thread_fn()
                     else if (iid >= 16 && iid <= 20)  { strncpy(w.label, "Gas Mask", 15); if (!zx::b_w_gasmask) continue; }
                     else if (iid >= 21 && iid <= 50)  { strncpy(w.label, "Killstreak", 15); if (!zx::b_w_killstreaks) continue; }
                     else { strncpy(w.label, "Loot", 15); if (!zx::b_w_crates) continue; }
-                    ++snap.world_count;
+                    ++world_cache_count;
                 }
             }
 
             // Entities (buy stations, vehicles, contracts, traps)
-            for (int ei = 0; ei < 2048 && snap.world_count < FrameSnap::MAX_WORLD; ++ei) {
+            for (int ei = 0; ei < 2048 && world_cache_count < FrameSnap::MAX_WORLD; ++ei) {
                 const uint64_t e = g_base + cod::entity::predictedPlayerEntity + (uint64_t)ei * cod::entity::size;
                 const auto ev = cod::rd<uint8_t>(dma_read, nullptr, e + cod::entity::local_valid);
                 if (!ev) continue;
@@ -435,15 +441,20 @@ static void dma_thread_fn()
                 if (!cod::plausible_pos(pos)) continue;
                 const float dist = cod::dist_m(worg, pos);
                 if (dist > max_wd) continue;
-                auto& w = snap.world[snap.world_count];
+                auto& w = world_cache[world_cache_count];
                 w.pos = pos; w.dist = dist; w.item_id = 0; w.type = wt;
                 strncpy(w.label, wl, 15); w.label[15] = '\0';
-                ++snap.world_count;
+                ++world_cache_count;
             }
         }
+        // Immer: cache in snap kopieren (auch wenn kein refresh — dann letzten Stand behalten)
+        snap.world_count = world_cache_count;
+        if (world_cache_count > 0)
+            memcpy(snap.world, world_cache, sizeof(WorldItem) * world_cache_count);
 
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
         g_front.store(back, std::memory_order_release);
+        Sleep(1); // DMA-Thread pacing: verhindert 100% CPU, ~1ms reicht
     }
 }
 
