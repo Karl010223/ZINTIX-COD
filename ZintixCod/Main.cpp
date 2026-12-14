@@ -469,8 +469,20 @@ int main(int, char**)
     g_dev->CreateRenderTargetView(bb, nullptr, &g_rtv); bb->Release();
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
 
-    ImGui::CreateContext(); ImGui::GetIO().IniFilename = nullptr;
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO(); io.IniFilename = nullptr;
+    // Bessere Font: Default mit Oversampling gegen Pixeligkeit
+    ImFontConfig fc; fc.OversampleH = 3; fc.OversampleV = 2; fc.PixelSnapH = false;
+    io.Fonts->AddFontDefault(&fc);
+    // Groessere Font fuer Titel
+    ImFontConfig fc2; fc2.OversampleH = 3; fc2.OversampleV = 2; fc2.PixelSnapH = false;
+    zx::g_font_title = io.Fonts->AddFontDefault(&fc2);
+    if (zx::g_font_title) zx::g_font_title->Scale = 1.35f;
     ImGui_ImplWin32_Init(g_hwnd); ImGui_ImplDX11_Init(g_dev, g_ctx);
+    // Anti-Aliasing aktivieren
+    ImGui::GetStyle().AntiAliasedLines = true;
+    ImGui::GetStyle().AntiAliasedFill = true;
+    ImGui::GetStyle().AntiAliasedLinesUseTex = true;
     zx::ApplyStyle();
     esp::g_overlay_w = g_screen_w; esp::g_overlay_h = g_screen_h;
     printf("[READY] INSERT = Menu\n");

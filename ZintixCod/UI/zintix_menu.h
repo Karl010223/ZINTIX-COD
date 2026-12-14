@@ -137,64 +137,77 @@ namespace zx {
     inline char  s_cfgname[64] = "my_config";
 
     // ── Theme-Farben für eigene Widgets ─────────────────────────
-    inline ImU32 ColAccent  = IM_COL32(47, 155, 255, 255);
-    inline ImU32 ColAccent2 = IM_COL32(22, 133, 229, 255);
-    inline ImU32 ColTrack   = IM_COL32(31, 48, 73, 255);
-    inline ImU32 ColKnob    = IM_COL32(234, 243, 255, 255);
-    inline ImU32 ColOff     = IM_COL32(43, 68, 102, 255);
-    inline ImU32 ColCheck   = IM_COL32(4, 16, 31, 255);
-    inline ImU32 ColText3   = IM_COL32(127, 147, 173, 255);
-    inline ImU32 ColTabOn   = IM_COL32(93, 177, 255, 255);
-    inline ImU32 ColButton  = IM_COL32(19, 35, 60, 255);
-    inline ImU32 ColNav     = IM_COL32(11, 20, 35, 255);
-    inline float TrackH = 4.0f, Knob = 14.0f;
+    inline ImU32 ColAccent  = IM_COL32(80, 170, 255, 255);
+    inline ImU32 ColAccent2 = IM_COL32(40, 130, 240, 255);
+    inline ImU32 ColAccentGlow = IM_COL32(80, 170, 255, 40);  // subtiler Glow
+    inline ImU32 ColTrack   = IM_COL32(25, 35, 55, 255);
+    inline ImU32 ColKnob    = IM_COL32(240, 245, 255, 255);
+    inline ImU32 ColOff     = IM_COL32(35, 50, 75, 255);
+    inline ImU32 ColCheck   = IM_COL32(4, 12, 24, 255);
+    inline ImU32 ColText3   = IM_COL32(130, 155, 185, 255);
+    inline ImU32 ColTabOn   = IM_COL32(120, 195, 255, 255);
+    inline ImU32 ColButton  = IM_COL32(20, 35, 60, 255);
+    inline ImU32 ColNav     = IM_COL32(8, 14, 28, 255);
+    inline ImU32 ColGlass   = IM_COL32(15, 25, 50, 180);     // glass card background
+    inline ImU32 ColGlassBorder = IM_COL32(60, 90, 140, 80); // glass card border
+    inline ImU32 ColGlassHi = IM_COL32(80, 130, 200, 20);    // top highlight
+    inline float TrackH = 5.0f, Knob = 15.0f;
+    inline ImFont* g_font_title = nullptr;
 
-    // ── Stil ────────────────────────────────────────────────────
+    // ── Stil (Glass UI) ─────────────────────────────────────────
     inline void ApplyStyle() {
         ImGuiStyle& s = ImGui::GetStyle();
-        s.WindowRounding = 12.0f; s.ChildRounding = 10.0f; s.FrameRounding = 7.0f;
-        s.PopupRounding = 7.0f; s.GrabRounding = 7.0f; s.ScrollbarRounding = 12.0f; s.TabRounding = 7.0f;
-        s.WindowBorderSize = 1.0f; s.ChildBorderSize = 1.0f; s.FrameBorderSize = 1.0f; s.PopupBorderSize = 1.0f;
-        s.WindowPadding = ImVec2(18.0f, 18.0f); s.FramePadding = ImVec2(11.0f, 8.0f);
-        s.ItemSpacing = ImVec2(9.0f, 4.0f); s.ItemInnerSpacing = ImVec2(8.0f, 6.0f);
-        s.GrabMinSize = 14.0f; s.ScrollbarSize = 10.0f; s.WindowTitleAlign = ImVec2(0.5f, 0.5f);
+        // Weiche, runde Formen
+        s.WindowRounding = 16.0f; s.ChildRounding = 12.0f; s.FrameRounding = 8.0f;
+        s.PopupRounding = 10.0f; s.GrabRounding = 8.0f; s.ScrollbarRounding = 12.0f; s.TabRounding = 8.0f;
+        s.WindowBorderSize = 1.0f; s.ChildBorderSize = 1.0f; s.FrameBorderSize = 0.0f; s.PopupBorderSize = 1.0f;
+        s.WindowPadding = ImVec2(20.0f, 20.0f); s.FramePadding = ImVec2(12.0f, 9.0f);
+        s.ItemSpacing = ImVec2(10.0f, 6.0f); s.ItemInnerSpacing = ImVec2(8.0f, 6.0f);
+        s.GrabMinSize = 15.0f; s.ScrollbarSize = 8.0f; s.WindowTitleAlign = ImVec2(0.5f, 0.5f);
+        s.Alpha = 1.0f;
         ImVec4* c = s.Colors;
-        c[ImGuiCol_WindowBg]             = ImVec4(0.027f, 0.051f, 0.102f, 1.0f);
-        c[ImGuiCol_ChildBg]              = ImVec4(0.059f, 0.102f, 0.173f, 1.0f);
-        c[ImGuiCol_PopupBg]              = ImVec4(0.059f, 0.102f, 0.173f, 1.0f);
-        c[ImGuiCol_Border]               = ImVec4(0.122f, 0.188f, 0.286f, 1.0f);
+        // Haupt-Hintergrund: sehr dunkel, leicht transparent fuer Glass
+        c[ImGuiCol_WindowBg]             = ImVec4(0.020f, 0.035f, 0.075f, 0.95f);
+        // Cards: Glass-Effekt (semi-transparent, heller als Window)
+        c[ImGuiCol_ChildBg]              = ImVec4(0.055f, 0.085f, 0.155f, 0.70f);
+        c[ImGuiCol_PopupBg]              = ImVec4(0.040f, 0.065f, 0.130f, 0.95f);
+        // Borders: subtil, Glass-artig
+        c[ImGuiCol_Border]               = ImVec4(0.200f, 0.300f, 0.500f, 0.30f);
         c[ImGuiCol_BorderShadow]         = ImVec4(0, 0, 0, 0);
-        c[ImGuiCol_Text]                 = ImVec4(0.765f, 0.831f, 0.918f, 1.0f);
-        c[ImGuiCol_TextDisabled]         = ImVec4(0.498f, 0.576f, 0.678f, 1.0f);
-        c[ImGuiCol_FrameBg]              = ImVec4(0.043f, 0.082f, 0.149f, 1.0f);
-        c[ImGuiCol_FrameBgHovered]       = ImVec4(0.094f, 0.133f, 0.2f, 1.0f);
-        c[ImGuiCol_FrameBgActive]        = ImVec4(0.129f, 0.169f, 0.235f, 1.0f);
-        c[ImGuiCol_TitleBg]              = ImVec4(0.043f, 0.078f, 0.137f, 1.0f);
-        c[ImGuiCol_TitleBgActive]        = ImVec4(0.043f, 0.078f, 0.137f, 1.0f);
-        c[ImGuiCol_MenuBarBg]            = ImVec4(0.043f, 0.078f, 0.137f, 1.0f);
+        // Text: hell und klar
+        c[ImGuiCol_Text]                 = ImVec4(0.850f, 0.900f, 0.960f, 1.0f);
+        c[ImGuiCol_TextDisabled]         = ImVec4(0.450f, 0.520f, 0.620f, 1.0f);
+        // Frames: dunkel, leicht transparent
+        c[ImGuiCol_FrameBg]              = ImVec4(0.030f, 0.060f, 0.120f, 0.80f);
+        c[ImGuiCol_FrameBgHovered]       = ImVec4(0.060f, 0.100f, 0.180f, 0.85f);
+        c[ImGuiCol_FrameBgActive]        = ImVec4(0.080f, 0.130f, 0.220f, 0.90f);
+        c[ImGuiCol_TitleBg]              = ImVec4(0.025f, 0.045f, 0.095f, 0.95f);
+        c[ImGuiCol_TitleBgActive]        = ImVec4(0.025f, 0.045f, 0.095f, 0.95f);
+        c[ImGuiCol_MenuBarBg]            = ImVec4(0.025f, 0.045f, 0.095f, 0.90f);
         c[ImGuiCol_ScrollbarBg]          = ImVec4(0, 0, 0, 0);
-        c[ImGuiCol_ScrollbarGrab]        = ImVec4(0.169f, 0.267f, 0.4f, 1.0f);
-        c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.243f, 0.337f, 0.459f, 1.0f);
-        c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.184f, 0.608f, 1.0f, 1.0f);
-        c[ImGuiCol_CheckMark]            = ImVec4(0.184f, 0.608f, 1.0f, 1.0f);
-        c[ImGuiCol_SliderGrab]           = ImVec4(0.918f, 0.953f, 1.0f, 1.0f);
-        c[ImGuiCol_SliderGrabActive]     = ImVec4(0.184f, 0.608f, 1.0f, 1.0f);
-        c[ImGuiCol_Button]               = ImVec4(0.075f, 0.137f, 0.235f, 1.0f);
-        c[ImGuiCol_ButtonHovered]        = ImVec4(0.141f, 0.204f, 0.298f, 1.0f);
-        c[ImGuiCol_ButtonActive]         = ImVec4(0.184f, 0.608f, 1.0f, 0.55f);
-        c[ImGuiCol_Header]               = ImVec4(0.184f, 0.608f, 1.0f, 0.18f);
-        c[ImGuiCol_HeaderHovered]        = ImVec4(0.184f, 0.608f, 1.0f, 0.26f);
-        c[ImGuiCol_HeaderActive]         = ImVec4(0.184f, 0.608f, 1.0f, 0.34f);
-        c[ImGuiCol_Separator]            = ImVec4(0.122f, 0.188f, 0.286f, 1.0f);
-        c[ImGuiCol_SeparatorHovered]     = ImVec4(0.184f, 0.608f, 1.0f, 0.6f);
-        c[ImGuiCol_SeparatorActive]      = ImVec4(0.184f, 0.608f, 1.0f, 1.0f);
-        c[ImGuiCol_Tab]                  = ImVec4(0.043f, 0.078f, 0.137f, 1.0f);
-        c[ImGuiCol_TabHovered]           = ImVec4(0.075f, 0.137f, 0.235f, 1.0f);
-        c[ImGuiCol_TabSelected]          = ImVec4(0.075f, 0.137f, 0.235f, 1.0f);
-        c[ImGuiCol_TabSelectedOverline]  = ImVec4(0.184f, 0.608f, 1.0f, 1.0f);
-        c[ImGuiCol_PlotLines]            = ImVec4(0.184f, 0.608f, 1.0f, 1.0f);
-        c[ImGuiCol_PlotHistogram]        = ImVec4(0.184f, 0.608f, 1.0f, 1.0f);
-        c[ImGuiCol_TextSelectedBg]       = ImVec4(0.184f, 0.608f, 1.0f, 0.35f);
+        c[ImGuiCol_ScrollbarGrab]        = ImVec4(0.200f, 0.300f, 0.450f, 0.50f);
+        c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.300f, 0.400f, 0.550f, 0.60f);
+        c[ImGuiCol_ScrollbarGrabActive]  = ImVec4(0.314f, 0.667f, 1.0f, 0.80f);
+        c[ImGuiCol_CheckMark]            = ImVec4(0.314f, 0.667f, 1.0f, 1.0f);
+        c[ImGuiCol_SliderGrab]           = ImVec4(0.940f, 0.960f, 1.0f, 1.0f);
+        c[ImGuiCol_SliderGrabActive]     = ImVec4(0.314f, 0.667f, 1.0f, 1.0f);
+        // Buttons: Glass-artig
+        c[ImGuiCol_Button]               = ImVec4(0.060f, 0.110f, 0.200f, 0.60f);
+        c[ImGuiCol_ButtonHovered]        = ImVec4(0.100f, 0.170f, 0.280f, 0.75f);
+        c[ImGuiCol_ButtonActive]         = ImVec4(0.314f, 0.667f, 1.0f, 0.45f);
+        c[ImGuiCol_Header]               = ImVec4(0.314f, 0.667f, 1.0f, 0.12f);
+        c[ImGuiCol_HeaderHovered]        = ImVec4(0.314f, 0.667f, 1.0f, 0.20f);
+        c[ImGuiCol_HeaderActive]         = ImVec4(0.314f, 0.667f, 1.0f, 0.30f);
+        c[ImGuiCol_Separator]            = ImVec4(0.200f, 0.300f, 0.500f, 0.25f);
+        c[ImGuiCol_SeparatorHovered]     = ImVec4(0.314f, 0.667f, 1.0f, 0.50f);
+        c[ImGuiCol_SeparatorActive]      = ImVec4(0.314f, 0.667f, 1.0f, 0.90f);
+        c[ImGuiCol_Tab]                  = ImVec4(0.030f, 0.055f, 0.110f, 0.70f);
+        c[ImGuiCol_TabHovered]           = ImVec4(0.060f, 0.110f, 0.200f, 0.80f);
+        c[ImGuiCol_TabSelected]          = ImVec4(0.060f, 0.110f, 0.200f, 0.80f);
+        c[ImGuiCol_TabSelectedOverline]  = ImVec4(0.314f, 0.667f, 1.0f, 1.0f);
+        c[ImGuiCol_PlotLines]            = ImVec4(0.314f, 0.667f, 1.0f, 1.0f);
+        c[ImGuiCol_PlotHistogram]        = ImVec4(0.314f, 0.667f, 1.0f, 0.80f);
+        c[ImGuiCol_TextSelectedBg]       = ImVec4(0.314f, 0.667f, 1.0f, 0.30f);
     }
 
     // ── Widgets ─────────────────────────────────────────────────
@@ -214,8 +227,14 @@ namespace zx {
         ImGui::PushID(label); const bool r = ImGui::InvisibleButton("##v", ImVec2(w, h)); ImGui::PopID(); Tip(tip);
         if (r) *v = !*v;
         ImDrawList* dl = ImGui::GetWindowDrawList(); const float k = h * 0.5f - 2.0f;
+        const float cx = *v ? p.x + w - k - 2.0f : p.x + k + 2.0f;
+        const float cy = p.y + h * 0.5f;
+        // Glow hinter aktivem Toggle
+        if (*v) dl->AddRectFilled(ImVec2(p.x - 3, p.y - 3), ImVec2(p.x + w + 3, p.y + h + 3), ColAccentGlow, h * 0.5f + 3);
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), *v ? ColAccent : ColOff, h * 0.5f);
-        dl->AddCircleFilled(ImVec2(*v ? p.x + w - k - 2.0f : p.x + k + 2.0f, p.y + h * 0.5f), k, ColKnob);
+        // Knob mit leichtem Schatten
+        dl->AddCircleFilled(ImVec2(cx, cy + 1.0f), k, IM_COL32(0,0,0,40));
+        dl->AddCircleFilled(ImVec2(cx, cy), k, ColKnob);
         return r;
     }
     template <typename T>
@@ -234,8 +253,14 @@ namespace zx {
         }
         const float t = (float)(*v - mn) / (float)(mx - mn), y = p.y + h * 0.5f, xk = x0 + (x1 - x0) * t;
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        // Track
         dl->AddRectFilled(ImVec2(x0, y - TrackH * 0.5f), ImVec2(x1, y + TrackH * 0.5f), ColTrack, TrackH);
+        // Filled portion mit Gradient
         dl->AddRectFilledMultiColor(ImVec2(x0, y - TrackH * 0.5f), ImVec2(xk, y + TrackH * 0.5f), ColAccent, ColAccent2, ColAccent2, ColAccent);
+        // Glow um den Knob
+        dl->AddCircleFilled(ImVec2(xk, y), Knob * 0.75f, ColAccentGlow);
+        // Knob mit Schatten
+        dl->AddCircleFilled(ImVec2(xk, y + 1.0f), Knob * 0.5f, IM_COL32(0,0,0,35));
         dl->AddCircleFilled(ImVec2(xk, y), Knob * 0.5f, ColKnob);
         return changed;
     }
@@ -308,18 +333,39 @@ namespace zx {
         ImGui::PushID(label); const bool r = ImGui::InputText("##v", buf, size); ImGui::PopID(); Tip(tip); return r;
     }
     inline bool Button(const char* label, int style = 0) {
-        if (style == 1) { ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(ColAccent)); ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(ColCheck)); }
-        if (style == 2) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.15f, 0.15f, 0.55f)); ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.99f, 0.65f, 0.65f, 1.0f)); }
+        if (style == 1) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.45f, 0.85f, 0.65f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.55f, 0.95f, 0.80f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.97f, 1.0f, 1.0f));
+        }
+        if (style == 2) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.12f, 0.12f, 0.50f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.70f, 0.15f, 0.15f, 0.65f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.70f, 0.70f, 1.0f));
+        }
         const bool r = ImGui::Button(label, ImVec2(-FLT_MIN, 0.0f));
-        if (style) ImGui::PopStyleColor(2);
+        if (style) ImGui::PopStyleColor(3);
         return r;
     }
     inline bool BeginCard(const char* id, const char* title) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(ColGlass));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(ColGlassBorder));
         const bool open = ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-        if (title && title[0]) { ImGui::TextUnformatted(title); ImGui::Spacing(); }
+        // Glass highlight: helle Linie oben
+        ImVec2 p = ImGui::GetWindowPos();
+        float w = ImGui::GetWindowWidth();
+        ImGui::GetWindowDrawList()->AddRectFilledMultiColor(
+            p, ImVec2(p.x + w, p.y + 2.0f),
+            ColGlassHi, ColGlassHi, IM_COL32(0,0,0,0), IM_COL32(0,0,0,0));
+        if (title && title[0]) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.72f, 0.92f, 1.0f));
+            ImGui::TextUnformatted(title);
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+        }
         return open;
     }
-    inline void EndCard() { ImGui::EndChild(); }
+    inline void EndCard() { ImGui::EndChild(); ImGui::PopStyleColor(2); }
     inline void Status(const char* label, int state, const char* text) {
         static const ImU32 cols[3] = { IM_COL32(239, 68, 68, 255), IM_COL32(245, 158, 11, 255), IM_COL32(34, 197, 94, 255) };
         const ImU32 c = cols[state < 0 ? 0 : (state > 2 ? 2 : state)];
@@ -336,13 +382,20 @@ namespace zx {
         ImGui::PopStyleColor(2); return r;
     }
     inline bool TabButton(const char* label, bool active, float width = 0.0f) {
-        const ImVec2 sz(width > 0.0f ? width : ImGui::CalcTextSize(label).x + 26.0f, ImGui::GetFrameHeight() + 8.0f);
+        const ImVec2 sz(width > 0.0f ? width : ImGui::CalcTextSize(label).x + 28.0f, ImGui::GetFrameHeight() + 8.0f);
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const bool r = ImGui::InvisibleButton(label, sz);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        if (active) dl->AddRectFilled(ImVec2(p.x + 8.0f, p.y + sz.y - 3.0f), ImVec2(p.x + sz.x - 8.0f, p.y + sz.y), ColAccent, 2.0f);
+        bool hov = ImGui::IsItemHovered();
+        // Hover-Hintergrund
+        if (hov && !active) dl->AddRectFilled(p, ImVec2(p.x + sz.x, p.y + sz.y), IM_COL32(50, 90, 150, 25), 6.0f);
+        // Aktive Unterstreichung mit Glow
+        if (active) {
+            dl->AddRectFilled(ImVec2(p.x + 6.0f, p.y + sz.y - 2.5f), ImVec2(p.x + sz.x - 6.0f, p.y + sz.y), ColAccent, 2.0f);
+            dl->AddRectFilled(ImVec2(p.x + 6.0f, p.y + sz.y - 6.0f), ImVec2(p.x + sz.x - 6.0f, p.y + sz.y + 2.0f), ColAccentGlow, 4.0f);
+        }
         const ImVec2 ts = ImGui::CalcTextSize(label);
-        dl->AddText(ImVec2(p.x + (sz.x - ts.x) * 0.5f, p.y + (sz.y - ts.y) * 0.5f), active ? ColTabOn : ColText3, label);
+        dl->AddText(ImVec2(p.x + (sz.x - ts.x) * 0.5f, p.y + (sz.y - ts.y) * 0.5f), active ? ColTabOn : (hov ? IM_COL32(180, 210, 240, 255) : ColText3), label);
         return r;
     }
 
@@ -525,16 +578,44 @@ namespace zx {
     // ── Menü ────────────────────────────────────────────────────
     inline void Render() {
         static int tab = 0;
-        const char* const tabs[] = { "Aimbot", "Visuals", T("World-ESP", "World ESP"), "Miscellaneous", "DMA", "Configuration" };
-        ImGui::SetNextWindowSize(ImVec2(1000.0f, 620.0f), ImGuiCond_FirstUseEver);
-        ImGui::Begin("Zintix", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
-        ImGui::TextUnformatted("[ZX]  Zintix");
+        const char* const tabs[] = { "Aimbot", "Visuals", T("World-ESP", "World ESP"), "Misc", "DMA", "Config" };
+        ImGui::SetNextWindowSize(ImVec2(1020.0f, 640.0f), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Zintix", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoResize);
+
+        // --- Header mit Logo und Tabs ---
+        ImDrawList* wdl = ImGui::GetWindowDrawList();
+        ImVec2 wp = ImGui::GetWindowPos();
+        float ww = ImGui::GetWindowWidth();
+        // Subtiler Gradient oben (Glass-Highlight)
+        wdl->AddRectFilledMultiColor(wp, ImVec2(wp.x + ww, wp.y + 50),
+            IM_COL32(40, 80, 160, 25), IM_COL32(20, 50, 120, 15),
+            IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0));
+
+        // Logo
+        if (g_font_title) ImGui::PushFont(g_font_title);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.314f, 0.667f, 1.0f, 1.0f));
+        ImGui::TextUnformatted("ZINTIX");
+        ImGui::PopStyleColor();
+        if (g_font_title) ImGui::PopFont();
+
+        // Tabs
         for (int i = 0; i < IM_ARRAYSIZE(tabs); i++) { ImGui::SameLine(); if (TabButton(tabs[i], tab == i)) tab = i; }
         ImGui::SameLine(ImGui::GetWindowWidth() - 92.0f); if (LangButton("DE", g_lang == 0)) g_lang = 0;
         ImGui::SameLine(0.0f, 4.0f); if (LangButton("EN", g_lang == 1)) g_lang = 1;
-        ImGui::Separator();
+
+        // Separator: subtile Linie statt harter Trennung
+        ImVec2 sp = ImGui::GetCursorScreenPos();
+        wdl->AddRectFilledMultiColor(ImVec2(sp.x, sp.y), ImVec2(sp.x + ww - 40, sp.y + 1),
+            IM_COL32(80, 150, 255, 60), IM_COL32(40, 80, 160, 20),
+            IM_COL32(40, 80, 160, 20), IM_COL32(80, 150, 255, 60));
+        ImGui::Dummy(ImVec2(0, 6));
+
         ImGui::BeginChild("##content", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
-        ImGui::SetWindowFontScale(1.5f); ImGui::TextUnformatted(tabs[tab]); ImGui::SetWindowFontScale(1.0f); ImGui::Spacing();
+        // Tab-Titel
+        if (g_font_title) ImGui::PushFont(g_font_title);
+        ImGui::TextUnformatted(tabs[tab]);
+        if (g_font_title) ImGui::PopFont();
+        ImGui::Spacing();
         switch (tab) {
             case 0: Tab0(); break;
             case 1: Tab1(); break;
