@@ -332,15 +332,24 @@ static void dma_thread_fn()
             auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
             if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
         }
-        // Camera aus camera_base (Dev-Doku: unverschluesselt, 2 Schritte).
-        // RefDef-Achsen bleiben wie gelesen (axis[0]=fwd, [1]=right, [2]=up bei 0x24).
-        // Timing: RefDef + Camera direkt hintereinander → minimaler Frame-Versatz.
+        // Camera: Pos + Yaw in einem Block lesen (minimiert Frame-Versatz zu RefDef).
+        // Leichte Glaettung reduziert Zucken vom RefDef/Camera Frame-Mismatch.
         snap.cam_pos = {}; snap.cam_yaw = 0;
+        static cod::Vec3 smooth_cam = {};
         auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
         if (camBase != 0 && cod::is_heap(camBase)) {
-            auto cam = cod::rd<cod::Vec3>(safe_read, nullptr, camBase + cod::camera::pos);
-            if (cod::plausible_pos(cam)) snap.cam_pos = cam;
-            snap.cam_yaw = cod::rd<cod::Vec2>(safe_read, nullptr, camBase + cod::camera::angles).y;
+            struct CamBlock { cod::Vec3 pos; cod::Vec2 angles; };
+            auto cb = cod::rd<CamBlock>(safe_read, nullptr, camBase + cod::camera::pos);
+            if (cod::plausible_pos(cb.pos)) {
+                // Glaettung: 80% neu + 20% alt (kaum Latenz, daempft Mismatch-Zucken)
+                if (cod::plausible_pos(smooth_cam)) {
+                    smooth_cam.x += (cb.pos.x - smooth_cam.x) * 0.8f;
+                    smooth_cam.y += (cb.pos.y - smooth_cam.y) * 0.8f;
+                    smooth_cam.z += (cb.pos.z - smooth_cam.z) * 0.8f;
+                } else smooth_cam = cb.pos;
+                snap.cam_pos = smooth_cam;
+            }
+            snap.cam_yaw = cb.angles.y;
         }
 
         if (cycle < 5) DL("[DMA]  local...");
