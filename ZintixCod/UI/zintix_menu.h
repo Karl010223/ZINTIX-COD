@@ -448,29 +448,45 @@ namespace zx {
             Check(T("Teammates ignorieren", "Ignore teammates"), &b_ignore_team);
             EndCard();
             ImGui::TableSetColumnIndex(1);
-            // Waffen-Profile: Tabs pro Waffen-Kategorie
+            // Waffen-Profile: "Alle" + Tabs pro Waffen-Kategorie
             BeginCard("##c0_1_0", T("Waffen-Profile", "Weapon profiles"));
             {
-                // Waffen-Tabs
-                static int wcat = i_active_weapon;
+                // Tabs: Alle | AR | SMG | LMG | Sniper | Shotgun | Pistol
+                static int wcat = -1; // -1 = Alle
+                if (TabButton(T("Alle", "All"), wcat == -1, 40.0f)) wcat = -1;
                 for (int w = 0; w < WC_COUNT; w++) {
-                    if (w > 0) ImGui::SameLine(0.0f, 2.0f);
+                    ImGui::SameLine(0.0f, 2.0f);
                     if (TabButton(weapon_cat_names[w], wcat == w, 48.0f)) wcat = w;
                 }
-                i_active_weapon = wcat;
                 ImGui::Spacing();
-                auto& wp = weapon_profiles[wcat];
-                // Settings pro Waffe
-                Slider<int>("Smoothness", &wp.smooth, 1, 100, "%d%%",
-                    T("Wie weich der Aim gleitet (hoch = legit)", "How smooth the aim glides"));
-                Slider<int>(T("Reaktionszeit", "Reaction time"), &wp.reaction, 0, 200, "%d ms",
-                    T("Verzoegerung bevor Aim startet", "Delay before aim starts"));
-                Slider<float>("Prediction", &wp.predict, 0.0f, 2.0f, "%.1f x",
-                    T("Wie weit bei schnellen Gegnern vorgezielt wird", "How far to lead fast-moving targets"));
-                Slider<int>("Recoil Control", &wp.rcs, 0, 100, "%d%%",
-                    T("Rueckstoss-Kompensation", "Recoil compensation"));
-                Slider<int>("Aim Speed", &wp.speed, 0, 100, "%d%%",
-                    T("Geschwindigkeit der Aim-Bewegung", "Speed of aim movement"));
+
+                if (wcat == -1) {
+                    // "Alle" — aendert alle Waffen gleichzeitig
+                    static WeaponProfile all_wp = { 35, 50, 1.0f, 50, 65 };
+                    bool changed = false;
+                    changed |= Slider<int>("Smoothness", &all_wp.smooth, 1, 100, "%d%%",
+                        T("Fuer alle Waffen gleich", "Same for all weapons"));
+                    changed |= Slider<int>(T("Reaktionszeit", "Reaction time"), &all_wp.reaction, 0, 200, "%d ms");
+                    changed |= Slider<float>("Prediction", &all_wp.predict, 0.0f, 2.0f, "%.1f x");
+                    changed |= Slider<int>("Recoil Control", &all_wp.rcs, 0, 100, "%d%%");
+                    changed |= Slider<int>("Aim Speed", &all_wp.speed, 0, 100, "%d%%");
+                    if (changed) {
+                        for (int w = 0; w < WC_COUNT; w++) weapon_profiles[w] = all_wp;
+                    }
+                } else {
+                    i_active_weapon = wcat;
+                    auto& wp = weapon_profiles[wcat];
+                    Slider<int>("Smoothness", &wp.smooth, 1, 100, "%d%%",
+                        T("Wie weich der Aim gleitet (hoch = legit)", "How smooth the aim glides"));
+                    Slider<int>(T("Reaktionszeit", "Reaction time"), &wp.reaction, 0, 200, "%d ms",
+                        T("Verzoegerung bevor Aim startet", "Delay before aim starts"));
+                    Slider<float>("Prediction", &wp.predict, 0.0f, 2.0f, "%.1f x",
+                        T("Wie weit bei schnellen Gegnern vorgezielt wird", "How far to lead fast-moving targets"));
+                    Slider<int>("Recoil Control", &wp.rcs, 0, 100, "%d%%",
+                        T("Rueckstoss-Kompensation", "Recoil compensation"));
+                    Slider<int>("Aim Speed", &wp.speed, 0, 100, "%d%%",
+                        T("Geschwindigkeit der Aim-Bewegung", "Speed of aim movement"));
+                }
             }
             EndCard();
             // Aktive Werte aus Profil in Legacy-Variablen synchronisieren
