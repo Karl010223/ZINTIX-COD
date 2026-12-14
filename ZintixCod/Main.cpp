@@ -364,14 +364,10 @@ static void do_aimbot(const FrameSnap& snap)
     dy *= scale;
 
     if (std::fabs(dx) > 0.1f || std::fabs(dy) > 0.1f) {
-        if (makcu::g_connected) {
-            // Makcu Controller-FW: Pixel-Delta in Zaehler umrechnen + senden
-            float strength = (float)zx::i_aimspeed * 0.02f; // aim speed als strength
-            int cx_m, cy_m;
-            makcu::pixel_to_counts(dx, dy, strength, cx_m, cy_m);
-            if (cx_m != 0 || cy_m != 0) makcu::move(cx_m, cy_m);
+        if (zx::i_aimdev != 4 && aim::send_move(dx, dy)) {
+            // Gesendet ueber aim::send_move (KMBox/Makcu/Arduino/Controller)
         } else {
-            // Fallback: SendInput (nur wenn Maus auf gleichem PC)
+            // Fallback: SendInput
             INPUT inp{};
             inp.type = INPUT_MOUSE;
             inp.mi.dx = (LONG)dx;
@@ -488,18 +484,11 @@ int main(int, char**)
         if (dev >= 0) {
             zx::i_aimdev = dev;
             snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
-            // Alle seriellen Devices ueber makcu::connect oeffnen (oeffnet den COM-Port)
-            if (dev == 0 || dev == 2 || dev == 3 || dev == 5) {
-                if (makcu::connect(found_port)) {
-                    zx::i_aimdev_state = 2;
-                    printf("[AIM] %s verbunden auf %s\n", zx::i_aimdev_items[dev], found_port);
-                } else {
-                    zx::i_aimdev_state = 0;
-                    printf("[AIM] %s erkannt auf %s aber connect fehlgeschlagen\n", zx::i_aimdev_items[dev], found_port);
-                }
+            // Device verbinden ueber aim::connect_device (nutzt richtiges Protokoll pro Device)
+            if (aim::connect_device()) {
+                printf("[AIM] %s verbunden auf %s\n", zx::i_aimdev_items[dev], found_port);
             } else {
-                zx::i_aimdev_state = 2;
-                printf("[AIM] %s auf %s\n", zx::i_aimdev_items[dev], found_port);
+                printf("[AIM] %s erkannt auf %s aber connect fehlgeschlagen\n", zx::i_aimdev_items[dev], found_port);
             }
         } else {
             zx::i_aimdev = 4; // Keins -> SendInput
@@ -680,7 +669,7 @@ done:
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     if (g_rtv) g_rtv->Release(); if (g_swap) g_swap->Release();
     if (g_ctx) g_ctx->Release(); if (g_dev) g_dev->Release();
-    makcu::disconnect();
+    aim::disconnect_device();
     if (g_vmm) VMMDLL_Close(g_vmm);
     return 0;
 }
