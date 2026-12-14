@@ -32,6 +32,8 @@ namespace zx {
 	extern float col_visible[4], col_hidden[4], col_team[4];
 	extern int   i_box_style, i_espdist;
 	extern float f_esp_thick, f_skel_thick;
+	extern int   i_name_pos, i_dist_pos, i_health_pos;
+	extern bool  b_esp_head_dot;
 	extern bool  b_vischeck, b_ignore_team;
 	// radar
 	extern bool  b_radar;
@@ -200,7 +202,7 @@ inline void draw_healthbar(ImDrawList* dl, const Box2D& b, int hp, int max_hp)
 	const float frac = static_cast<float>(hp < 0 ? 0 : (hp > max_hp ? max_hp : hp))
 		/ static_cast<float>(max_hp);
 	const float bar_w = 2.5f;
-	const float x = b.x - bar_w - 4.0f;
+	const float x = (zx::i_health_pos == 0) ? (b.x - bar_w - 4.0f) : (b.x + b.w + 4.0f);
 	const float h = b.h * frac;
 	// background with rounded rect (1px outline)
 	dl->AddRectFilled(ImVec2(x - 1, b.y - 1), ImVec2(x + bar_w + 1, b.y + b.h + 1), IM_COL32(0, 0, 0, 200), 1.5f);
@@ -293,7 +295,8 @@ inline void draw_skeleton(ImDrawList* dl, cod::ReadFn fn, void* ctx,
 			dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), col, thick);
 		}
 	}
-	// head circle (small ring at head bone)
+	// head circle (small ring at head bone, configurable)
+	if (!zx::b_esp_head_dot) return;
 	const cod::Vec3 head = get_bone_pos(fn, ctx, bone_base, slot, cod::bone::head, player_pos);
 	if (cod::plausible_pos(head)) {
 		Vec2i sh{};
@@ -816,17 +819,28 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 			if (zx::b_esp_health) draw_healthbar(dl, box, cp.health, 150);
 
-			// --- name centered above box ---
-			if (zx::b_esp_name && cp.name[0]) {
-				draw_text_centered(dl, box_cx, screen_head.y - 14.0f,
-					col4(zx::b_esp_name_col), cp.name);
-			}
+			// --- positioned text helper ---
+			// pos: 0=above, 1=left, 2=right, 3=below
+			float label_top = static_cast<float>(screen_head.y);
+			float label_bot = static_cast<float>(screen_feet.y);
 
-			// --- distance centered below box ---
+			auto draw_pos_text = [&](const char* txt, ImU32 tc, int pos) {
+				const ImVec2 sz = ImGui::CalcTextSize(txt);
+				float tx, ty;
+				switch (pos) {
+					case 0: tx = box_cx - sz.x * 0.5f; ty = label_top - sz.y - 2.0f; label_top -= sz.y + 2.0f; break;
+					case 1: tx = box.x - sz.x - 5.0f; ty = label_top; label_top += sz.y + 2.0f; break;
+					case 2: tx = box.x + box.w + 5.0f; ty = label_top; label_top += sz.y + 2.0f; break;
+					default: tx = box_cx - sz.x * 0.5f; ty = label_bot + 3.0f; label_bot += sz.y + 3.0f; break;
+				}
+				draw_text_outline(dl, tx, ty, tc, txt);
+			};
+
+			if (zx::b_esp_name && cp.name[0])
+				draw_pos_text(cp.name, col4(zx::b_esp_name_col), zx::i_name_pos);
 			if (zx::b_esp_dist) {
 				char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
-				draw_text_centered(dl, box_cx, screen_feet.y + 3.0f,
-					IM_COL32(200, 200, 200, 230), buf);
+				draw_pos_text(buf, IM_COL32(200, 200, 200, 230), zx::i_dist_pos);
 			}
 		} else {
 			// far away: dot + distance

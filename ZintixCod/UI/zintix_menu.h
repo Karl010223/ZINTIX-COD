@@ -106,6 +106,11 @@ namespace zx {
     inline int   i_espdist = 500;
     inline float f_esp_thick = 1.5f;
     inline float f_skel_thick = 1.5f;
+    // ESP layout positions: 0=oben, 1=links, 2=rechts, 3=unten
+    inline int   i_name_pos = 0;    // 0=above head, 1=left, 2=right, 3=below feet
+    inline int   i_dist_pos = 3;    // 0=above head, 1=left, 2=right, 3=below feet
+    inline int   i_health_pos = 0;  // 0=left, 1=right
+    inline bool  b_esp_head_dot = true; // head circle on skeleton
     inline bool  b_radar = true;
     inline int   i_radar_size = 220;
     inline float f_radar_zoom = 1.5f;
@@ -543,8 +548,206 @@ namespace zx {
         }
     }
 
+    // ── ESP-Vorschau: Fake-Player mit aktuellen Settings ──────
+    inline void DrawEspPreview(ImDrawList* dl, ImVec2 origin, float scale) {
+        // Fake player dimensions
+        const float head_y  = origin.y;
+        const float feet_y  = origin.y + 160.0f * scale;
+        const float cx      = origin.x;
+        const float box_h   = feet_y - head_y;
+        const float box_w   = box_h * 0.42f;
+        const float box_x   = cx - box_w * 0.5f;
+
+        const ImU32 col_main = ImGui::ColorConvertFloat4ToU32(ImVec4(col_visible[0], col_visible[1], col_visible[2], col_visible[3]));
+        const ImU32 col_name = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_name_col[0], b_esp_name_col[1], b_esp_name_col[2], b_esp_name_col[3]));
+        const ImU32 col_snap_c = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_snap_col[0], b_esp_snap_col[1], b_esp_snap_col[2], b_esp_snap_col[3] * 0.6f));
+        const ImU32 col_skel = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_skel_col[0], b_esp_skel_col[1], b_esp_skel_col[2], b_esp_skel_col[3]));
+        const ImU32 bg = IM_COL32(0, 0, 0, 180);
+
+        // --- Snapline ---
+        if (b_esp_snap) {
+            dl->AddLine(ImVec2(cx, feet_y + 60.0f * scale), ImVec2(cx, feet_y), IM_COL32(0, 0, 0, 30), 2.0f);
+            dl->AddLine(ImVec2(cx, feet_y + 60.0f * scale), ImVec2(cx, feet_y), col_snap_c, 1.0f);
+        }
+
+        // --- Box ---
+        if (b_esp_box) {
+            auto preview_corner = [&]() {
+                float l = (box_w < box_h ? box_w : box_h) * 0.25f;
+                ImU32 obg = IM_COL32(0, 0, 0, 160);
+                float ot = f_esp_thick + 1.5f;
+                // shadow
+                dl->AddLine(ImVec2(box_x, head_y), ImVec2(box_x + l, head_y), obg, ot);
+                dl->AddLine(ImVec2(box_x, head_y), ImVec2(box_x, head_y + l), obg, ot);
+                dl->AddLine(ImVec2(box_x + box_w, head_y), ImVec2(box_x + box_w - l, head_y), obg, ot);
+                dl->AddLine(ImVec2(box_x + box_w, head_y), ImVec2(box_x + box_w, head_y + l), obg, ot);
+                dl->AddLine(ImVec2(box_x, feet_y), ImVec2(box_x + l, feet_y), obg, ot);
+                dl->AddLine(ImVec2(box_x, feet_y), ImVec2(box_x, feet_y - l), obg, ot);
+                dl->AddLine(ImVec2(box_x + box_w, feet_y), ImVec2(box_x + box_w - l, feet_y), obg, ot);
+                dl->AddLine(ImVec2(box_x + box_w, feet_y), ImVec2(box_x + box_w, feet_y - l), obg, ot);
+                // color
+                dl->AddLine(ImVec2(box_x, head_y), ImVec2(box_x + l, head_y), col_main, f_esp_thick);
+                dl->AddLine(ImVec2(box_x, head_y), ImVec2(box_x, head_y + l), col_main, f_esp_thick);
+                dl->AddLine(ImVec2(box_x + box_w, head_y), ImVec2(box_x + box_w - l, head_y), col_main, f_esp_thick);
+                dl->AddLine(ImVec2(box_x + box_w, head_y), ImVec2(box_x + box_w, head_y + l), col_main, f_esp_thick);
+                dl->AddLine(ImVec2(box_x, feet_y), ImVec2(box_x + l, feet_y), col_main, f_esp_thick);
+                dl->AddLine(ImVec2(box_x, feet_y), ImVec2(box_x, feet_y - l), col_main, f_esp_thick);
+                dl->AddLine(ImVec2(box_x + box_w, feet_y), ImVec2(box_x + box_w - l, feet_y), col_main, f_esp_thick);
+                dl->AddLine(ImVec2(box_x + box_w, feet_y), ImVec2(box_x + box_w, feet_y - l), col_main, f_esp_thick);
+            };
+            switch (i_box_style) {
+                case 0: // 2D
+                    dl->AddRect(ImVec2(box_x - 1, head_y - 1), ImVec2(box_x + box_w + 1, feet_y + 1), bg, 0, 0, f_esp_thick);
+                    dl->AddRect(ImVec2(box_x, head_y), ImVec2(box_x + box_w, feet_y), col_main, 0, 0, f_esp_thick);
+                    break;
+                case 1: preview_corner(); break;
+                case 2: // filled
+                    dl->AddRectFilled(ImVec2(box_x, head_y), ImVec2(box_x + box_w, feet_y),
+                        ImGui::ColorConvertFloat4ToU32(ImVec4(col_visible[0], col_visible[1], col_visible[2], 0.1f)), 1.0f);
+                    preview_corner();
+                    break;
+                default: // 3D placeholder = corner
+                    preview_corner(); break;
+            }
+        }
+
+        // --- Skeleton (simplified for preview) ---
+        if (b_esp_skel) {
+            float neck_y  = head_y + box_h * 0.08f;
+            float chest_y = head_y + box_h * 0.28f;
+            float pelv_y  = head_y + box_h * 0.52f;
+            float lsh_x = cx - box_w * 0.35f, rsh_x = cx + box_w * 0.35f;
+            float elb_off = box_w * 0.42f;
+            float wri_off = box_w * 0.48f;
+            float hip_x_off = box_w * 0.18f;
+            float knee_y = head_y + box_h * 0.75f;
+            float ankle_y = feet_y;
+            float knee_off = box_w * 0.12f;
+            float ankle_off = box_w * 0.15f;
+
+            auto sline = [&](float x1, float y1, float x2, float y2) {
+                dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), IM_COL32(0, 0, 0, 120), f_skel_thick + 1.2f);
+                dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), col_skel, f_skel_thick);
+            };
+            // spine
+            sline(cx, head_y + 6.0f * scale, cx, neck_y);
+            sline(cx, neck_y, cx, chest_y);
+            sline(cx, chest_y, cx, pelv_y);
+            // arms
+            sline(cx, neck_y, lsh_x, neck_y + 4 * scale);
+            sline(lsh_x, neck_y + 4 * scale, lsh_x - elb_off * 0.3f, chest_y + 10 * scale);
+            sline(lsh_x - elb_off * 0.3f, chest_y + 10 * scale, lsh_x - wri_off * 0.3f, pelv_y - 2 * scale);
+            sline(cx, neck_y, rsh_x, neck_y + 4 * scale);
+            sline(rsh_x, neck_y + 4 * scale, rsh_x + elb_off * 0.3f, chest_y + 10 * scale);
+            sline(rsh_x + elb_off * 0.3f, chest_y + 10 * scale, rsh_x + wri_off * 0.3f, pelv_y - 2 * scale);
+            // legs
+            sline(cx, pelv_y, cx - hip_x_off, pelv_y + 4 * scale);
+            sline(cx - hip_x_off, pelv_y + 4 * scale, cx - knee_off, knee_y);
+            sline(cx - knee_off, knee_y, cx - ankle_off, ankle_y);
+            sline(cx, pelv_y, cx + hip_x_off, pelv_y + 4 * scale);
+            sline(cx + hip_x_off, pelv_y + 4 * scale, cx + knee_off, knee_y);
+            sline(cx + knee_off, knee_y, cx + ankle_off, ankle_y);
+            // head circle
+            if (b_esp_head_dot) {
+                float hr = 6.0f * scale;
+                dl->AddCircle(ImVec2(cx, head_y), hr, IM_COL32(0, 0, 0, 120), 16, f_skel_thick + 1.2f);
+                dl->AddCircle(ImVec2(cx, head_y), hr, col_skel, 16, f_skel_thick);
+            }
+        }
+
+        // --- Healthbar ---
+        if (b_esp_health) {
+            float bar_w = 2.5f;
+            float hx = (i_health_pos == 0) ? (box_x - bar_w - 4.0f) : (box_x + box_w + 4.0f);
+            float frac = 0.72f; // fake 72% HP
+            dl->AddRectFilled(ImVec2(hx - 1, head_y - 1), ImVec2(hx + bar_w + 1, feet_y + 1), IM_COL32(0, 0, 0, 200), 1.5f);
+            float h = box_h * frac;
+            dl->AddRectFilledMultiColor(ImVec2(hx, feet_y - h), ImVec2(hx + bar_w, feet_y),
+                IM_COL32(100, 255, 50, 255), IM_COL32(100, 255, 50, 255),
+                IM_COL32(180, 255, 50, 255), IM_COL32(180, 255, 50, 255));
+        }
+
+        // --- Plates ---
+        if (b_esp_plates) {
+            float px = (i_health_pos == 0) ? (box_x + box_w + 3.0f) : (box_x - 6.0f);
+            ImU32 pc = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_plates_col[0], b_esp_plates_col[1], b_esp_plates_col[2], b_esp_plates_col[3]));
+            for (int i = 0; i < 3; i++) {
+                float py = feet_y - (float)(i + 1) * 8.0f;
+                dl->AddRectFilled(ImVec2(px, py), ImVec2(px + 3.0f, py + 6.0f), pc);
+            }
+        }
+
+        // --- Name text ---
+        auto draw_prev_text = [&](const char* txt, ImU32 tc, int pos_mode, float y_above, float y_below) {
+            const ImVec2 sz = ImGui::CalcTextSize(txt);
+            float tx, ty;
+            switch (pos_mode) {
+                case 0: // above head
+                    tx = cx - sz.x * 0.5f; ty = y_above - sz.y - 2.0f; break;
+                case 1: // left
+                    tx = box_x - sz.x - 6.0f; ty = head_y + box_h * 0.5f - sz.y * 0.5f; break;
+                case 2: // right
+                    tx = box_x + box_w + 6.0f; ty = head_y + box_h * 0.5f - sz.y * 0.5f; break;
+                default: // below feet
+                    tx = cx - sz.x * 0.5f; ty = y_below + 3.0f; break;
+            }
+            dl->AddText(ImVec2(tx - 1, ty), bg, txt);
+            dl->AddText(ImVec2(tx + 1, ty), bg, txt);
+            dl->AddText(ImVec2(tx, ty - 1), bg, txt);
+            dl->AddText(ImVec2(tx, ty + 1), bg, txt);
+            dl->AddText(ImVec2(tx, ty), tc, txt);
+        };
+
+        float label_above = head_y;
+        float label_below = feet_y;
+        if (b_esp_name) {
+            draw_prev_text("Player_XYZ", col_name, i_name_pos, label_above, label_below);
+            // adjust stacking: if name is above/below, push the other label further
+            const ImVec2 nsz = ImGui::CalcTextSize("Player_XYZ");
+            if (i_name_pos == 0) label_above -= nsz.y + 2.0f;
+            if (i_name_pos == 3) label_below += nsz.y + 2.0f;
+        }
+        if (b_esp_dist) {
+            draw_prev_text("42m", IM_COL32(200, 200, 200, 230), i_dist_pos, label_above, label_below);
+        }
+
+        // --- Weapon ---
+        if (b_esp_weapon) {
+            const ImVec2 wsz = ImGui::CalcTextSize("M4A1");
+            float wx = cx - wsz.x * 0.5f;
+            float wy = label_below + 3.0f;
+            if (i_dist_pos == 3) wy += 14.0f;
+            if (i_name_pos == 3) wy += 14.0f;
+            ImU32 wc = ImGui::ColorConvertFloat4ToU32(ImVec4(b_esp_weapon_col[0], b_esp_weapon_col[1], b_esp_weapon_col[2], b_esp_weapon_col[3]));
+            dl->AddText(ImVec2(wx - 1, wy), bg, "M4A1");
+            dl->AddText(ImVec2(wx + 1, wy), bg, "M4A1");
+            dl->AddText(ImVec2(wx, wy - 1), bg, "M4A1");
+            dl->AddText(ImVec2(wx, wy + 1), bg, "M4A1");
+            dl->AddText(ImVec2(wx, wy), wc, "M4A1");
+        }
+    }
+
     // ── Tab: Visuals ───────────────────────────────────────────
     inline void Tab1() {
+        // ESP-Vorschau oben (volle Breite)
+        BeginCard("##esp_preview", T("ESP-Vorschau", "ESP Preview"));
+        {
+            const float avail = ImGui::GetContentRegionAvail().x;
+            const float preview_h = 220.0f;
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(avail, preview_h));
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            // dark background
+            dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + preview_h), IM_COL32(8, 12, 22, 200), 6.0f);
+            dl->AddRect(p, ImVec2(p.x + avail, p.y + preview_h), IM_COL32(30, 50, 80, 100), 6.0f);
+            // "PREVIEW" watermark
+            const ImVec2 ws = ImGui::CalcTextSize("PREVIEW");
+            dl->AddText(ImVec2(p.x + avail - ws.x - 8, p.y + 4), IM_COL32(255, 255, 255, 25), "PREVIEW");
+            // draw fake player centered
+            DrawEspPreview(dl, ImVec2(p.x + avail * 0.5f, p.y + 28.0f), 1.0f);
+        }
+        EndCard();
+
         if (ImGui::BeginTable("##cols1", 2, ImGuiTableFlags_None)) {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
@@ -552,6 +755,7 @@ namespace zx {
             Check(T("ESP aktiv", "ESP enabled"), &b_esp);
             CheckColor("Box", &b_esp_box, b_esp_box_col);
             CheckColor("Skeleton", &b_esp_skel, b_esp_skel_col);
+            Check(T("Kopf-Kreis", "Head circle"), &b_esp_head_dot);
             CheckColor("Name", &b_esp_name, b_esp_name_col);
             CheckColor(T("Distanz", "Distance"), &b_esp_dist, b_esp_dist_col);
             CheckColor("Health-Bar", &b_esp_health, b_esp_health_col);
@@ -560,8 +764,14 @@ namespace zx {
             CheckColor(T("Platten / Rüstung", "Plates / armor"), &b_esp_plates, b_esp_plates_col);
             EndCard();
             ImGui::TableSetColumnIndex(1);
-            BeginCard("##c1_1_0", T("Stil", "Style"));
+            BeginCard("##c1_1_0", T("Stil & Layout", "Style & layout"));
             Label(T("Box-Stil", "Box style")); Segment("##i_box_style", &i_box_style, i_box_style_items, IM_ARRAYSIZE(i_box_style_items));
+            { const char* it[] = { T("Oben", "Above"), T("Links", "Left"), T("Rechts", "Right"), T("Unten", "Below") };
+              Combo(T("Name-Position", "Name position"), &i_name_pos, it, IM_ARRAYSIZE(it)); }
+            { const char* it[] = { T("Oben", "Above"), T("Links", "Left"), T("Rechts", "Right"), T("Unten", "Below") };
+              Combo(T("Distanz-Position", "Distance position"), &i_dist_pos, it, IM_ARRAYSIZE(it)); }
+            { const char* it[] = { T("Links", "Left"), T("Rechts", "Right") };
+              Combo(T("Healthbar-Position", "Healthbar position"), &i_health_pos, it, IM_ARRAYSIZE(it)); }
             Color(T("Sichtbar", "Visible"), col_visible);
             Color(T("Nicht sichtbar", "Not visible"), col_hidden);
             Color("Team", col_team);
