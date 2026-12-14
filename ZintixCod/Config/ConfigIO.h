@@ -71,9 +71,14 @@ inline void save_all() {
     save_int("espdist", zx::i_espdist);
     save_float("esp_thick", zx::f_esp_thick);
     save_float("skel_thick", zx::f_skel_thick);
-    save_int("name_pos", zx::i_name_pos);
-    save_int("dist_pos", zx::i_dist_pos);
-    save_int("health_pos", zx::i_health_pos);
+    save_float("name_ox", zx::f_name_ox);
+    save_float("name_oy", zx::f_name_oy);
+    save_float("dist_ox", zx::f_dist_ox);
+    save_float("dist_oy", zx::f_dist_oy);
+    save_float("weapon_ox", zx::f_weapon_ox);
+    save_float("weapon_oy", zx::f_weapon_oy);
+    save_float("health_ox", zx::f_health_ox);
+    save_float("health_oy", zx::f_health_oy);
     save_bool("head_dot", zx::b_esp_head_dot);
 
     // Radar
@@ -206,9 +211,14 @@ inline void load_all() {
     load_int("espdist", zx::i_espdist);
     load_float("esp_thick", zx::f_esp_thick);
     load_float("skel_thick", zx::f_skel_thick);
-    load_int("name_pos", zx::i_name_pos);
-    load_int("dist_pos", zx::i_dist_pos);
-    load_int("health_pos", zx::i_health_pos);
+    load_float("name_ox", zx::f_name_ox);
+    load_float("name_oy", zx::f_name_oy);
+    load_float("dist_ox", zx::f_dist_ox);
+    load_float("dist_oy", zx::f_dist_oy);
+    load_float("weapon_ox", zx::f_weapon_ox);
+    load_float("weapon_oy", zx::f_weapon_oy);
+    load_float("health_ox", zx::f_health_ox);
+    load_float("health_oy", zx::f_health_oy);
     load_bool("head_dot", zx::b_esp_head_dot);
 
     // Radar

@@ -32,7 +32,8 @@ namespace zx {
 	extern float col_visible[4], col_hidden[4], col_team[4];
 	extern int   i_box_style, i_espdist;
 	extern float f_esp_thick, f_skel_thick;
-	extern int   i_name_pos, i_dist_pos, i_health_pos;
+	extern float f_name_ox, f_name_oy, f_dist_ox, f_dist_oy;
+	extern float f_weapon_ox, f_weapon_oy, f_health_ox, f_health_oy;
 	extern bool  b_esp_head_dot;
 	extern bool  b_vischeck, b_ignore_team;
 	// radar
@@ -202,7 +203,8 @@ inline void draw_healthbar(ImDrawList* dl, const Box2D& b, int hp, int max_hp)
 	const float frac = static_cast<float>(hp < 0 ? 0 : (hp > max_hp ? max_hp : hp))
 		/ static_cast<float>(max_hp);
 	const float bar_w = 2.5f;
-	const float x = (zx::i_health_pos == 0) ? (b.x - bar_w - 4.0f) : (b.x + b.w + 4.0f);
+	// health position from drag offset (normalized to box height)
+	const float x = (b.x + b.w * 0.5f) + zx::f_health_ox * b.h - bar_w * 0.5f;
 	const float h = b.h * frac;
 	// background with rounded rect (1px outline)
 	dl->AddRectFilled(ImVec2(x - 1, b.y - 1), ImVec2(x + bar_w + 1, b.y + b.h + 1), IM_COL32(0, 0, 0, 200), 1.5f);
@@ -819,28 +821,19 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 			if (zx::b_esp_health) draw_healthbar(dl, box, cp.health, 150);
 
-			// --- positioned text helper ---
-			// pos: 0=above, 1=left, 2=right, 3=below
-			float label_top = static_cast<float>(screen_head.y);
-			float label_bot = static_cast<float>(screen_feet.y);
-
-			auto draw_pos_text = [&](const char* txt, ImU32 tc, int pos) {
+			// --- free-position text (from drag offsets, normalized to box_h) ---
+			auto draw_offset_text = [&](const char* txt, ImU32 tc, float ox, float oy) {
 				const ImVec2 sz = ImGui::CalcTextSize(txt);
-				float tx, ty;
-				switch (pos) {
-					case 0: tx = box_cx - sz.x * 0.5f; ty = label_top - sz.y - 2.0f; label_top -= sz.y + 2.0f; break;
-					case 1: tx = box.x - sz.x - 5.0f; ty = label_top; label_top += sz.y + 2.0f; break;
-					case 2: tx = box.x + box.w + 5.0f; ty = label_top; label_top += sz.y + 2.0f; break;
-					default: tx = box_cx - sz.x * 0.5f; ty = label_bot + 3.0f; label_bot += sz.y + 3.0f; break;
-				}
+				float tx = box_cx + ox * box_h - sz.x * 0.5f;
+				float ty = static_cast<float>(screen_head.y) + oy * box_h - sz.y * 0.5f;
 				draw_text_outline(dl, tx, ty, tc, txt);
 			};
 
 			if (zx::b_esp_name && cp.name[0])
-				draw_pos_text(cp.name, col4(zx::b_esp_name_col), zx::i_name_pos);
+				draw_offset_text(cp.name, col4(zx::b_esp_name_col), zx::f_name_ox, zx::f_name_oy);
 			if (zx::b_esp_dist) {
 				char buf[16]; snprintf(buf, sizeof(buf), "%.0fm", cp.dist);
-				draw_pos_text(buf, IM_COL32(200, 200, 200, 230), zx::i_dist_pos);
+				draw_offset_text(buf, IM_COL32(200, 200, 200, 230), zx::f_dist_ox, zx::f_dist_oy);
 			}
 		} else {
 			// far away: dot + distance
