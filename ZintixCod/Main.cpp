@@ -410,9 +410,6 @@ int main(int, char**)
     if (!license::verify()) {
         printf("\n========================================\n");
         printf("  LIZENZ UNGUELTIG: %s\n", license::g_status);
-        printf("  Stelle sicher dass zintix_tokens.ini\n");
-        printf("  neben der EXE liegt mit:\n");
-        printf("  license_key=ZNTX-COD-XXXX-XXXX-XXXX-XXXX\n");
         printf("========================================\n");
         printf("\nDruecke ENTER zum Beenden...\n");
         getchar();
