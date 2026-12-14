@@ -959,9 +959,8 @@ int main(int, char**)
         dl->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
 
         if (snap.valid && zx::b_esp) {
-            // Lerp: höherer t = weniger Lag, niedrigerer = smoother
-            // 0.8 = fast direkt auf Position, minimales Nachziehen
-            update_lerp(snap, 0.8f);
+            // Kein Lerp: direkte Position, null Lag
+            update_lerp(snap, 1.0f);
             const cod::Vec3& org = snap.cam_pos;
             const float scx = (float)g_screen_w * 0.5f, scy = (float)g_screen_h * 0.5f;
             const float max_d = (float)zx::i_espdist;
@@ -992,6 +991,19 @@ int main(int, char**)
                 float bh = sf.y - sh.y;
                 if (bh < 0) { bh = -bh; esp::Vec2i t = sf; sf = sh; sh = t; }
 
+                // Fallback Box-Höhe aus Distanz wenn W2S zu klein (z.B. head_pos kaputt)
+                if (bh < 8.0f && pl.dist > 1.0f) {
+                    // ~70 COD-Units Spielerhöhe, grob geschätzt über FOV
+                    float est = (70.0f / pl.dist) * ((float)g_screen_h * 0.6f);
+                    if (est > bh) {
+                        bh = est;
+                        // sh (head) und sf (feet) neu berechnen aus Mittelpunkt
+                        float mid_y = (sf.y + sh.y) * 0.5f;
+                        sh.y = (int)(mid_y - bh * 0.5f);
+                        sf.y = (int)(mid_y + bh * 0.5f);
+                    }
+                }
+
                 // Distance fade: ab 70% der max-dist langsam transparent
                 const float da = dist_alpha(pl.dist, max_d);
                 if (da <= 0.01f) continue;
@@ -1010,7 +1022,7 @@ int main(int, char**)
 
                 float box_cx = sh.x;
 
-                if (bh >= 2.0f) {
+                if (bh >= 1.0f) {
                     float bw = bh * 0.42f;
                     esp::Box2D box = { sh.x - bw*0.5f, sh.y, bw, bh, true };
 
