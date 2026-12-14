@@ -253,10 +253,20 @@ static void dma_thread_fn()
 
 static void dma_loop_inner()
 {
+    // DMA-Thread hat eigenes Log
+    FILE* dlog = nullptr; fopen_s(&dlog, "zintix_dma.log", "w");
+    auto DL = [&dlog](const char* s) { if (dlog) { fprintf(dlog, "%s\n", s); fflush(dlog); } printf("%s\n", s); };
+
+    DL("[DMA] loop start");
     std::uint64_t ci = 0, cb = 0;
     DWORD last_decrypt = 0;
+    int cycle = 0;
 
     while (g_running) {
+        if (cycle < 5) { // nur erste 5 Zyklen loggen
+            char buf[64]; snprintf(buf, sizeof(buf), "[DMA] cycle %d", cycle);
+            DL(buf);
+        }
         int back = 1 - g_front.load(std::memory_order_acquire);
         auto& snap = g_snap[back];
         snap.valid = false;
@@ -264,12 +274,16 @@ static void dma_loop_inner()
 
         // Decrypt (alle 500ms) — safe_read fängt Crashes ab
         if (now - last_decrypt > 500 || !ci) {
+            if (cycle < 5) DL("[DMA]  decrypt_client_info...");
             ci = cod::decrypt_client_info(safe_read, nullptr, g_base, g_peb);
-            if (cod::is_heap(ci))
+            if (cod::is_heap(ci)) {
+                if (cycle < 5) DL("[DMA]  decrypt_client_base...");
                 cb = cod::decrypt_client_base(safe_read, nullptr, g_base, g_peb, ci);
+            }
             last_decrypt = now;
+            if (cycle < 5) { char b[80]; snprintf(b,sizeof(b),"[DMA]  ci=0x%llX cb=0x%llX",(unsigned long long)ci,(unsigned long long)cb); DL(b); }
         }
-        if (!cod::is_heap(ci) || !cod::is_heap(cb)) { Sleep(10); continue; }
+        if (!cod::is_heap(ci) || !cod::is_heap(cb)) { Sleep(10); ++cycle; continue; }
 
         // RefDef
         auto rp = cod::get_refdef_ptr(safe_read, nullptr, g_base);
@@ -549,8 +563,11 @@ static void dma_loop_inner()
 
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
         g_front.store(back, std::memory_order_release);
+        if (cycle < 5) DL("[DMA]  cycle done");
+        ++cycle;
         Sleep(1); // DMA-Thread pacing: verhindert 100% CPU, ~1ms reicht
     }
+    if (dlog) fclose(dlog);
 }
 
 // ===== AIMBOT =====
@@ -662,8 +679,16 @@ int main(int, char**)
     _set_abort_behavior(0, _WRITE_ABORT_MSG); // keine CRT-MessageBox
     AllocConsole();
     FILE* f = nullptr; freopen_s(&f, "CONOUT$", "w", stdout);
-    printf("=== ZINTIX COD ===\n");
-    dllextract::extract_all(); // DLLs aus EXE extrahieren falls noetig
+    // Crash-Log: schreibt nach JEDEM Step, damit wir die letzte Zeile vor dem Crash sehen
+    FILE* clog = nullptr; fopen_s(&clog, "zintix_crash.log", "w");
+    auto L = [&clog](const char* step) {
+        if (clog) { fprintf(clog, "%s\n", step); fflush(clog); }
+        printf("%s\n", step);
+    };
+    L("=== ZINTIX COD ===");
+    L("[STEP] dllextract...");
+    dllextract::extract_all();
+    L("[STEP] config::load_all...");
     config::load_all();
     zx::i_dma_state = 0; zx::i_aimdev_state = 0;
 
@@ -712,7 +737,7 @@ int main(int, char**)
     printf("[MONITOR] Overlay: %dx%d at (%d,%d)\n", g_screen_w, g_screen_h, sx, sy);
 
     // Lizenz-Check (ohne gueltigen Key kein Start)
-    printf("[LICENSE] Pruefe Lizenz...\n");
+    L("[STEP] license::verify...");
     if (!license::verify()) {
         printf("\n========================================\n");
         printf("  LIZENZ UNGUELTIG: %s\n", license::g_status);
@@ -725,35 +750,35 @@ int main(int, char**)
     zx::g_license_valid = true;
     strncpy_s(zx::g_license_status, license::g_status, sizeof(zx::g_license_status) - 1);
 
-    printf("[DMA] Verbinde...\n");
+    L("[STEP] VMMDLL_Initialize...");
     LPSTR args[] = { (LPSTR)"", (LPSTR)"-device", (LPSTR)"fpga://algo=0" };
     g_vmm = VMMDLL_Initialize(3, args);
-    if (!g_vmm) { printf("[DMA] FEHLER\n"); return 1; }
-    if (!VMMDLL_PidGetFromName(g_vmm, (LPSTR)"cod.exe", &g_pid) || !g_pid) { printf("[DMA] cod.exe nicht gefunden\n"); return 1; }
+    if (!g_vmm) { L("[DMA] FEHLER: VMMDLL_Initialize failed"); return 1; }
+    L("[STEP] VMMDLL_PidGetFromName...");
+    if (!VMMDLL_PidGetFromName(g_vmm, (LPSTR)"cod.exe", &g_pid) || !g_pid) { L("[DMA] cod.exe nicht gefunden"); return 1; }
+    L("[STEP] VMMDLL_Map_GetModuleFromNameU...");
     PVMMDLL_MAP_MODULEENTRY mod = nullptr;
     VMMDLL_Map_GetModuleFromNameU(g_vmm, g_pid, (LPSTR)"cod.exe", &mod, 0);
-    if (!mod) { printf("[DMA] Modul-Fehler\n"); return 1; }
+    if (!mod) { L("[DMA] Modul-Fehler"); return 1; }
     g_base = mod->vaBase; VMMDLL_MemFree(mod);
+    L("[STEP] VMMDLL_ProcessGetInformation...");
     VMMDLL_PROCESS_INFORMATION pi{}; SIZE_T cb = sizeof(pi);
     pi.magic = VMMDLL_PROCESS_INFORMATION_MAGIC; pi.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
     VMMDLL_ProcessGetInformation(g_vmm, g_pid, &pi, &cb);
     g_peb = pi.win.vaPEB;
-    printf("[DMA] OK pid=%lu base=0x%llX\n", g_pid, (unsigned long long)g_base);
+    L("[STEP] DMA OK");
     zx::i_dma_state = 2;
 
-    // EXE-Update-Check
-    printf("[UPDATE] Pruefe auf neue Version...\n");
+    L("[STEP] check_exe_update...");
     offsetsync::check_exe_update(zx::ZINTIX_VERSION);
-
-    // Offset-Autoupdate
-    printf("[OFFSET] Starte Autoupdater...\n");
+    L("[STEP] fetch_and_apply offsets...");
     if (offsetsync::fetch_and_apply(safe_read, nullptr, g_base)) {
-        printf("[OFFSET] === %s ===\n", offsetsync::g_status);
+        L("[OFFSET] Server-Offsets geladen");
     } else {
-        printf("[OFFSET] === %s — verwende kompilierte Offsets ===\n", offsetsync::g_status);
+        L("[OFFSET] Kompilierte Offsets");
     }
 
-    // Aim-Device: IMMER auto-detect beim Start (ueberschreibt Config)
+    L("[STEP] aim device auto-detect...");
     {
         char found_port[64] = {};
         int dev = aim::auto_detect_device(found_port, sizeof(found_port));
@@ -773,6 +798,7 @@ int main(int, char**)
         }
     }
 
+    L("[STEP] creating overlay window...");
     WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleW(nullptr); wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.lpszClassName = L"ZX"; RegisterClassExW(&wc);
@@ -787,11 +813,12 @@ int main(int, char**)
     D3D_FEATURE_LEVEL fl;
     HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, &fl, &g_ctx);
-    if (FAILED(hr) || !g_swap || !g_dev || !g_ctx) { printf("[DX11] FEHLER: 0x%08lX\n", hr); return 1; }
+    if (FAILED(hr) || !g_swap || !g_dev || !g_ctx) { L("[DX11] FEHLER"); return 1; }
+    L("[STEP] DX11 OK, creating RTV...");
     ID3D11Texture2D* bb = nullptr; g_swap->GetBuffer(0, IID_PPV_ARGS(&bb));
     g_dev->CreateRenderTargetView(bb, nullptr, &g_rtv); bb->Release();
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
-
+    L("[STEP] ImGui init...");
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO(); io.IniFilename = nullptr;
     // Inter Font aus eingebettetem Byte-Array laden (keine externe Datei noetig)
@@ -811,7 +838,8 @@ int main(int, char**)
     ImGui::GetStyle().AntiAliasedLinesUseTex = true;
     zx::ApplyStyle();
     esp::g_overlay_w = g_screen_w; esp::g_overlay_h = g_screen_h;
-    printf("[READY] INSERT = Menu\n");
+    L("[STEP] starting DMA thread...");
+    if (clog) { fclose(clog); clog = nullptr; } // close log before DMA thread (es kann jetzt in der Konsole weiterlaufen)
 
     std::thread dma_thr(dma_thread_fn);
 
