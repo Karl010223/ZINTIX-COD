@@ -412,11 +412,12 @@ static void dma_loop_inner()
             cod::bone::right_hip, cod::bone::right_knee, cod::bone::right_ankle,
         };
 
-        // Bone-Indices auflösen (get_bone_index entschlüsselt den echten Matrix-Index)
-        // Retry bei Fehlschlag (bone_base muss bereit sein)
+        // Bone-Indices auflösen — max 10 Versuche, dann aufgeben (Skeleton geht dann nicht, aber Box-ESP schon)
         static uint16_t resolved_bones[PlayerSnap::BONE_COUNT] = {};
         static bool bones_resolved = false;
-        if (!bones_resolved && cod::is_heap(bone_base)) {
+        static int bone_attempts = 0;
+        if (!bones_resolved && bone_attempts < 10 && cod::is_heap(bone_base)) {
+            bone_attempts++;
             bool all_ok = true;
             for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
                 resolved_bones[b] = cod::get_bone_index(safe_read, nullptr, g_base, logical_bone_ids[b]);
@@ -425,8 +426,8 @@ static void dma_loop_inner()
             if (all_ok) {
                 bones_resolved = true;
                 printf("[DMA] Bone-Indices resolved (%d bones)\n", PlayerSnap::BONE_COUNT);
-            } else {
-                printf("[DMA] Bone resolution incomplete, retrying next frame\n");
+            } else if (bone_attempts >= 10) {
+                printf("[DMA] Bone resolution gave up after 10 attempts — Skeleton ESP deaktiviert\n");
             }
         }
 
@@ -568,6 +569,12 @@ static void dma_loop_inner()
             memcpy(snap.world, world_cache, sizeof(WorldItem) * world_cache_count);
 
         if (cod::plausible_pos(snap.cam_pos) && snap.refdef.width > 0) snap.valid = true;
+        if (cycle < 5) {
+            char vb[128]; snprintf(vb,sizeof(vb),"[DMA]  valid=%d cam=(%.0f,%.0f,%.0f) refdef=%dx%d players=%d",
+                snap.valid, snap.cam_pos.x, snap.cam_pos.y, snap.cam_pos.z,
+                snap.refdef.width, snap.refdef.height, snap.player_count);
+            DL(vb);
+        }
         g_front.store(back, std::memory_order_release);
         if (cycle < 5) DL("[DMA]  cycle done");
         ++cycle;
