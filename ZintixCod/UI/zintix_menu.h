@@ -510,6 +510,15 @@ namespace zx {
             Check("Watermark", &b_watermark);
             Check(T("FPS-Anzeige", "FPS counter"), &b_show_fps);
             EndCard();
+            BeginCard("##c3_0_1", T("Web-Tools", "Web Tools"));
+            ImGui::TextDisabled("%s", T("Oeffnet im Browser auf deinem Handy oder 2. Monitor", "Opens in your browser on phone or 2nd monitor"));
+            if (Button("WebRadar", 1)) {
+                ShellExecuteA(nullptr, "open", "https://zintixdma.com/radar", nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            if (Button("WebMenu", 1)) {
+                ShellExecuteA(nullptr, "open", "https://zintixdma.com/menu", nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            EndCard();
             ImGui::TableSetColumnIndex(1);
             BeginCard("##c3_1_0", T("Sprache & Theme", "Language & theme"));
             Combo(T("Sprache", "Language"), &i_lang, i_lang_items, IM_ARRAYSIZE(i_lang_items));
