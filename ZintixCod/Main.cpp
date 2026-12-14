@@ -326,27 +326,18 @@ static void dma_thread_fn()
         }
         if (!cod::is_heap(ci) || !cod::is_heap(cb)) { if(cycle<5) DL("[DMA]  ci/cb invalid, skip"); Sleep(10); ++cycle; continue; }
         if (cycle < 5) DL("[DMA]  refdef+cam...");
-        // RefDef + Camera ATOMAR: vieworg (0x18) im gleichen Read wie axis (0x24).
-        // Wenn vieworg plausibel -> kein Frame-Mismatch zwischen Camera und Achsen.
+        // RefDef (vieworg bei 0x18 ist Muell auf diesem Build — Dev bestaetigt)
         auto rp = cod::get_refdef_ptr(safe_read, nullptr, g_base);
-        snap.cam_pos = {}; snap.cam_yaw = 0;
         if (cod::is_heap(rp)) {
             auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
-            if (rd.width > 0 && rd.height > 0) {
-                snap.refdef = rd;
-                // vieworg atomar mit axes — bevorzugt wenn plausibel
-                if (cod::plausible_pos(rd.vieworg) &&
-                    std::fabs(rd.vieworg.x) < 1e6f && std::fabs(rd.vieworg.y) < 1e6f && std::fabs(rd.vieworg.z) < 1e6f)
-                    snap.cam_pos = rd.vieworg;
-            }
+            if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
         }
-        // Fallback: camera_base (separater Read, kann aus anderem Frame sein)
+        // Camera aus camera_base (einzige zuverlaessige Quelle)
+        snap.cam_pos = {}; snap.cam_yaw = 0;
         auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
         if (camBase != 0 && cod::is_heap(camBase)) {
-            if (!cod::plausible_pos(snap.cam_pos)) {
-                auto cam = cod::rd<cod::Vec3>(safe_read, nullptr, camBase + cod::camera::pos);
-                if (cod::plausible_pos(cam)) snap.cam_pos = cam;
-            }
+            auto cam = cod::rd<cod::Vec3>(safe_read, nullptr, camBase + cod::camera::pos);
+            if (cod::plausible_pos(cam)) snap.cam_pos = cam;
             snap.cam_yaw = cod::rd<cod::Vec2>(safe_read, nullptr, camBase + cod::camera::angles).y;
         }
 
