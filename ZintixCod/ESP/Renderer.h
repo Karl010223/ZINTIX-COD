@@ -697,15 +697,6 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 
 	const cod::Vec3& origin = cod::plausible_pos(s.local_pos) ? s.local_pos : s.camera;
 
-	// DEBUG: origin + axis info oben rechts
-	{
-		char dbg[128];
-		snprintf(dbg, sizeof(dbg), "origin=(%.0f,%.0f,%.0f) fwd=(%.2f,%.2f,%.2f)",
-			origin.x, origin.y, origin.z,
-			s.refdef.axis[0].x, s.refdef.axis[0].y, s.refdef.axis[0].z);
-		draw_text_shadow(dl, static_cast<float>(s.refdef.width) - 500.0f, 10.0f, IM_COL32(0, 255, 255, 255), dbg);
-	}
-
 	for (int slot = 0; slot < cod::kMaxSlots; ++slot) {
 		const auto& cp = g_players[slot];
 		if (!cp.active) continue;
@@ -781,12 +772,6 @@ inline void render_players(const EspState& s, ImDrawList* dl)
 		}
 	}
 
-	// debug unten
-	{
-		char buf[128];
-		snprintf(buf, sizeof(buf), "active=%d w2s_ok=%d w2s_fail=%d drawn=%d", active_count, w2s_ok, w2s_fail, drawn);
-		draw_text_shadow(dl, 10.0f, static_cast<float>(s.refdef.height) - 20.0f, IM_COL32(255, 255, 0, 255), buf);
-	}
 }
 
 // --- komplett-render: spieler + world ---

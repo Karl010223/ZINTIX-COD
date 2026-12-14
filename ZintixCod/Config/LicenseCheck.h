@@ -66,8 +66,12 @@ inline bool verify_key() {
     char hwid[128] = {};
     get_hwid(hwid, sizeof(hwid));
 
+    // JSON-safe: Anfuehrungszeichen und Backslashes escapen
+    char safe_key[256] = {}, safe_hwid[256] = {};
+    { int j = 0; for (int i = 0; g_key[i] && j < 254; i++) { if (g_key[i] == '"' || g_key[i] == '\\') safe_key[j++] = '\\'; safe_key[j++] = g_key[i]; } }
+    { int j = 0; for (int i = 0; hwid[i] && j < 254; i++) { if (hwid[i] == '"' || hwid[i] == '\\') safe_hwid[j++] = '\\'; safe_hwid[j++] = hwid[i]; } }
     char body[512];
-    snprintf(body, sizeof(body), "{\"key\":\"%s\",\"device\":\"%s\",\"product\":\"cod\"}", g_key, hwid);
+    snprintf(body, sizeof(body), "{\"key\":\"%s\",\"device\":\"%s\",\"product\":\"cod\"}", safe_key, safe_hwid);
 
     HINTERNET ses = WinHttpOpen(L"ZintixCOD/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
     if (!ses) { snprintf(g_status, sizeof(g_status), "WinHTTP init fehlgeschlagen"); return false; }
@@ -116,7 +120,7 @@ inline bool verify_key() {
         reason += 10;
         const char* end = strchr(reason, '"');
         char r[64] = {};
-        if (end) strncpy_s(r, reason, end - reason);
+        if (end) { size_t len = end - reason; if (len > 63) len = 63; memcpy(r, reason, len); r[len] = '\0'; }
         if (strcmp(r, "unknown") == 0) snprintf(g_status, sizeof(g_status), "Key nicht gefunden");
         else if (strcmp(r, "revoked") == 0) snprintf(g_status, sizeof(g_status), "Lizenz gesperrt");
         else if (strcmp(r, "expired") == 0) snprintf(g_status, sizeof(g_status), "Lizenz abgelaufen");
@@ -151,20 +155,18 @@ inline HFONT g_font_title = nullptr;
 inline HFONT g_font_small = nullptr;
 inline bool g_dlg_result = false;
 inline bool g_dlg_running = true;
+inline bool g_status_ok = false; // fuer Status-Farbe (gruen/rot)
 
 inline void paint_gradient(HDC hdc, RECT rc) {
-    // Dunkler Gradient von oben nach unten
-    for (int y = rc.top; y < rc.bottom; y++) {
-        float t = (float)(y - rc.top) / (float)(rc.bottom - rc.top);
-        int r = (int)(6 + t * 4);
-        int g = (int)(10 + t * 8);
-        int b = (int)(20 + t * 16);
-        HPEN pen = CreatePen(PS_SOLID, 1, RGB(r, g, b));
-        SelectObject(hdc, pen);
-        MoveToEx(hdc, rc.left, y, nullptr);
-        LineTo(hdc, rc.right, y);
-        DeleteObject(pen);
-    }
+    if (rc.bottom <= rc.top) return;
+    // GradientFill statt Pen-pro-Zeile (kein GDI Leak)
+    TRIVERTEX v[2] = {};
+    v[0].x = rc.left; v[0].y = rc.top;
+    v[0].Red = 6*256; v[0].Green = 10*256; v[0].Blue = 20*256; v[0].Alpha = 0;
+    v[1].x = rc.right; v[1].y = rc.bottom;
+    v[1].Red = 10*256; v[1].Green = 18*256; v[1].Blue = 36*256; v[1].Alpha = 0;
+    GRADIENT_RECT gr = { 0, 1 };
+    GradientFill(hdc, v, 2, &gr, 1, GRADIENT_FILL_RECT_V);
 }
 
 inline LRESULT CALLBACK LicWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
@@ -256,7 +258,7 @@ inline LRESULT CALLBACK LicWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         GetClassNameA(ctrl, cls, sizeof(cls));
         LONG_PTR id = GetWindowLongPtrA(ctrl, GWLP_ID);
         if (id == IDC_STATUS_TEXT) {
-            SetTextColor(hdc, RGB(239, 68, 68)); // rot fuer fehler, wird per SetWindowText geaendert
+            SetTextColor(hdc, g_status_ok ? RGB(34, 197, 94) : RGB(239, 68, 68));
         } else {
             // Check if title by position
             RECT rc; GetWindowRect(ctrl, &rc);
@@ -298,12 +300,17 @@ inline LRESULT CALLBACK LicWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowTextA(g_status_hwnd, "Verbinde mit Server...");
 
             if (verify_key()) {
+                g_status_ok = true;
+                SetWindowTextA(g_status_hwnd, g_status);
+                InvalidateRect(g_status_hwnd, nullptr, TRUE); // Status-Farbe updaten
                 g_dlg_result = true;
                 g_dlg_running = false;
                 save_key();
                 DestroyWindow(hw);
             } else {
+                g_status_ok = false;
                 SetWindowTextA(g_status_hwnd, g_status);
+                InvalidateRect(g_status_hwnd, nullptr, TRUE);
                 EnableWindow(g_login_btn, TRUE);
                 SetWindowTextA(g_login_btn, "  Anmelden  ");
                 SetWindowTextA(g_input_hwnd, "");
@@ -344,6 +351,7 @@ inline LRESULT CALLBACK LicWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_input_brush) { DeleteObject(g_input_brush); g_input_brush = nullptr; }
         if (g_card_brush) { DeleteObject(g_card_brush); g_card_brush = nullptr; }
         g_dlg_running = false;
+        PostQuitMessage(0);
         return 0;
 
     case WM_CLOSE:

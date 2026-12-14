@@ -28,7 +28,14 @@ inline char g_launcher[16] = "steam";
 // Tokens aus zintix_tokens.ini laden (neben der .exe, NICHT im Repo)
 // Format: read_token=abc123\nupload_token=def456
 inline void load_tokens() {
-    FILE* f = fopen("zintix_tokens.ini", "r");
+    // Pfad relativ zur EXE, nicht CWD
+    char ini_path[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, ini_path, MAX_PATH);
+    char* sl = strrchr(ini_path, '\\');
+    if (sl) *(sl + 1) = '\0';
+    strcat_s(ini_path, "zintix_tokens.ini");
+    FILE* f = nullptr;
+    fopen_s(&f, ini_path, "r");
     if (!f) { printf("[OFFSET] zintix_tokens.ini nicht gefunden — kein Auth\n"); return; }
     char line[512];
     while (fgets(line, sizeof(line), f)) {

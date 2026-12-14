@@ -185,6 +185,7 @@ static void dma_thread_fn()
         struct DetailData {
             cod::Vec3 pos;
             int32_t health;
+            bool health_read; // true wenn health aus name_array gelesen wurde
             char name[37];
             uint64_t bone_mtx;
         };
@@ -200,6 +201,7 @@ static void dma_thread_fn()
                     auto ne = na_base + (uint64_t)slots[i].name_idx * cod::name_array::size;
                     VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health, nullptr);
                     VMMDLL_Scatter_PrepareEx(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name, nullptr);
+                    details[i].health_read = true;
                 }
                 if (cod::is_heap(bone_base)) {
                     auto bp = bone_base + (uint64_t)i * cod::bone::size;
@@ -253,6 +255,7 @@ static void dma_thread_fn()
             auto& pl = snap.players[i];
             auto& d = details[i];
             if (!cod::plausible_pos(d.pos)) continue;
+            if (d.health_read && d.health <= 0) continue; // tot
             float dist = cod::plausible_pos(snap.cam_pos) ? cod::dist_m(snap.cam_pos, d.pos) : 0;
             if (dist > (float)zx::i_espdist || dist < 1.0f) continue;
 
@@ -450,7 +453,8 @@ int main(int, char**)
         if (dev >= 0) {
             zx::i_aimdev = dev;
             snprintf(zx::s_aimdev_port, sizeof(zx::s_aimdev_port), "%s", found_port);
-            if (dev == 5 || dev == 2) { // Makcu Controller oder Makcu binaer
+            // Alle seriellen Devices ueber makcu::connect oeffnen (oeffnet den COM-Port)
+            if (dev == 0 || dev == 2 || dev == 3 || dev == 5) {
                 if (makcu::connect(found_port)) {
                     zx::i_aimdev_state = 2;
                     printf("[AIM] %s verbunden auf %s\n", zx::i_aimdev_items[dev], found_port);
@@ -460,7 +464,7 @@ int main(int, char**)
                 }
             } else {
                 zx::i_aimdev_state = 2;
-                printf("[AIM] %s verbunden auf %s\n", zx::i_aimdev_items[dev], found_port);
+                printf("[AIM] %s auf %s\n", zx::i_aimdev_items[dev], found_port);
             }
         } else {
             zx::i_aimdev = 4; // Keins -> SendInput
@@ -481,8 +485,9 @@ int main(int, char**)
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = g_hwnd;
     sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
     D3D_FEATURE_LEVEL fl;
-    D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, &fl, &g_ctx);
+    if (FAILED(hr) || !g_swap || !g_dev || !g_ctx) { printf("[DX11] FEHLER: 0x%08lX\n", hr); return 1; }
     ID3D11Texture2D* bb = nullptr; g_swap->GetBuffer(0, IID_PPV_ARGS(&bb));
     g_dev->CreateRenderTargetView(bb, nullptr, &g_rtv); bb->Release();
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
@@ -533,7 +538,7 @@ int main(int, char**)
         menu_key_was_down = menu_key_down;
         ImGui::GetIO().MouseDrawCursor = g_menu;
 
-        const auto& snap = g_snap[g_front.load(std::memory_order_acquire)];
+        const auto snap = g_snap[g_front.load(std::memory_order_acquire)]; // Kopie, nicht Referenz (race safety)
         do_aimbot(snap);
 
         ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
@@ -626,6 +631,7 @@ int main(int, char**)
         g_ctx->ClearRenderTargetView(g_rtv, clr);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_swap->Present(0, 0);
+        Sleep(1); // Frame-Limiter: ohne das 100% CPU auf einem Kern
 
         static DWORD lt = 0; DWORD now = GetTickCount();
         if (now - lt > 2000) { lt = now; SetWindowPos(g_hwnd, HWND_TOPMOST, 0,0,0,0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE); }

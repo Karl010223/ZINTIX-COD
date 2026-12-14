@@ -100,8 +100,11 @@ inline AimTarget find_target(const esp::EspState& s)
 
 	const float cx = static_cast<float>(s.refdef.width)  * 0.5f;
 	const float cy = static_cast<float>(s.refdef.height) * 0.5f;
-	const float fov_px = static_cast<float>(zx::i_aim_fov) / 360.0f
-		* static_cast<float>(s.refdef.width);
+	// FOV in Pixel: aim_fov relativ zum Spiel-FOV auf halbe Bildschirmbreite
+	const float screen_fov = atanf(s.refdef.fov.x) * 2.0f * 57.2957795f;
+	const float fov_px = (screen_fov > 1.0f)
+		? (static_cast<float>(zx::i_aim_fov) / screen_fov) * (static_cast<float>(s.refdef.width) * 0.5f)
+		: static_cast<float>(zx::i_aim_fov) * 3.0f;
 	const std::uint64_t now = GetTickCount64();
 	const int bone_id = target_bone();
 
@@ -118,8 +121,9 @@ inline AimTarget find_target(const esp::EspState& s)
 		const auto name_idx = cod::rd<std::int32_t>(s.fn, s.ctx, p + cod::player::name_index);
 		const std::uint64_t ne = (cod::is_heap(na_base) && name_idx >= 0 && name_idx < 1000)
 			? na_base + static_cast<std::uint64_t>(name_idx) * cod::name_array::size : 0;
-		const int alive = ne ? cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_alive) : 1;
-		if (alive == 0) continue;
+		// alive: health-basiert statt entry_alive (0x78 unzuverlaessig)
+		const int health = ne ? cod::rd<std::int32_t>(s.fn, s.ctx, ne + cod::name_array::entry_health) : 150;
+		if (ne && health <= 0) continue;
 
 		// team (1 Byte!)
 		const auto team = static_cast<int>(cod::rd<std::uint8_t>(s.fn, s.ctx, p + cod::player::team));

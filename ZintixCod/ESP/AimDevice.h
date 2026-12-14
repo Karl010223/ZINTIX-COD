@@ -174,8 +174,8 @@ inline int enum_ports(PortInfo* out, int max_ports)
 		auto code = RegQueryValueExA(key, "PortName", nullptr, &type, (LPBYTE)port, &size);
 		RegCloseKey(key);
 		if (code != ERROR_SUCCESS || type != REG_SZ || strncmp(port, "COM", 3) != 0) continue;
-		strncpy(out[count].port, port, 15);
-		strncpy(out[count].name, friendly, 255);
+		strncpy(out[count].port, port, 15); out[count].port[15] = '\0';
+		strncpy(out[count].name, friendly, 255); out[count].name[255] = '\0';
 		count++;
 	}
 	SetupDiDestroyDeviceInfoList(devices);
