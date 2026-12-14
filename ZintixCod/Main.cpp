@@ -263,8 +263,8 @@ static void dma_thread_fn()
         snap.valid = false;
         DWORD now = GetTickCount();
 
-        // Decrypt (alle 500ms) — safe_read fängt Crashes ab
-        if (now - last_decrypt > 500 || !ci) {
+        // Decrypt (alle 2s reicht — ci/cb ändern sich selten)
+        if (now - last_decrypt > 2000 || !ci) {
             if (cycle < 5) DL("[DMA]  decrypt_client_info...");
             ci = cod::decrypt_client_info(safe_read, nullptr, g_base, g_peb);
             if (cod::is_heap(ci)) {
@@ -959,8 +959,9 @@ int main(int, char**)
         dl->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
 
         if (snap.valid && zx::b_esp) {
-            // Smooth: Lerp-Positionen updaten (t=0.35 = smooth, nicht matschig)
-            update_lerp(snap, 0.35f);
+            // Lerp: höherer t = weniger Lag, niedrigerer = smoother
+            // 0.8 = fast direkt auf Position, minimales Nachziehen
+            update_lerp(snap, 0.8f);
             const cod::Vec3& org = snap.cam_pos;
             const float scx = (float)g_screen_w * 0.5f, scy = (float)g_screen_h * 0.5f;
             const float max_d = (float)zx::i_espdist;
