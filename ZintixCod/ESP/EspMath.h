@@ -15,9 +15,9 @@ struct Vec2i { float x, y; };
 // Overlay-Groesse (von Main.cpp gesetzt)
 inline int g_overlay_w = 1920, g_overlay_h = 1080;
 
-// W2S: axis[0]@0x30 = forward (empirisch bestaetigt), axis[1]@0x3C = UP.
-// RIGHT wird aus forward berechnet (axis[2]@0x48 ist Muell).
-// Formel nach Dev-Doku: (1.0 - dot/fov/z), MINUS-Vorzeichen.
+// W2S: Dev-Doku Formel (Commit 3e51b1d: ESP lag auf Gegnern).
+// axis[0]=forward@0x24, axis[1]=right@0x30, axis[2]=up@0x3C.
+// Formel: (1.0 - dot/fov/z), MINUS-Vorzeichen.
 inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec3& world, Vec2i& out)
 {
 	if (ref.fov.x == 0.f || ref.fov.y == 0.f) return false;
@@ -26,30 +26,15 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 	const float hoehe  = ref.height > 0 ? static_cast<float>(ref.height) : static_cast<float>(g_overlay_h);
 	if (breite <= 0.f || hoehe <= 0.f) return false;
 
-	const cod::Vec3& fwd = ref.axis[0]; // forward (0x30, horizontal, bestaetigt)
-
-	// RIGHT = forward x (0,0,1) — immer horizontal
-	float fy = fwd.y, fx = fwd.x;
-	float rlen = std::sqrt(fy*fy + fx*fx);
-	if (rlen < 0.001f) return false;
-	const cod::Vec3 right = { fy/rlen, -fx/rlen, 0.0f };
-
-	// UP = right x forward (korrekt mit Pitch)
-	const cod::Vec3 up = {
-		right.y * fwd.z - right.z * fwd.y,
-		right.z * fwd.x - right.x * fwd.z,
-		right.x * fwd.y - right.y * fwd.x
-	};
-
 	const cod::Vec3 lokal = { world.x - cam.x, world.y - cam.y, world.z - cam.z };
 
-	const float z = lokal.x * fwd.x   + lokal.y * fwd.y   + lokal.z * fwd.z;   // FORWARD
+	const float x = lokal.x * ref.axis[1].x + lokal.y * ref.axis[1].y + lokal.z * ref.axis[1].z; // RIGHT
+	const float y = lokal.x * ref.axis[2].x + lokal.y * ref.axis[2].y + lokal.z * ref.axis[2].z; // UP
+	const float z = lokal.x * ref.axis[0].x + lokal.y * ref.axis[0].y + lokal.z * ref.axis[0].z; // FORWARD
+
 	if (z < 0.01f) return false;
-
-	const float x = lokal.x * right.x + lokal.y * right.y + lokal.z * right.z; // RIGHT
-	const float y = lokal.x * up.x    + lokal.y * up.y    + lokal.z * up.z;    // UP
-
 	const float zInv = 1.0f / z;
+
 	float sx = (breite * 0.5f) * (1.0f - (x / ref.fov.x * zInv));
 	float sy = (hoehe  * 0.5f) * (1.0f - (y / ref.fov.y * zInv));
 
@@ -59,9 +44,7 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 	sy *= static_cast<float>(g_overlay_h) / hoehe;
 	out.x = sx; out.y = sy;
 
-	if (out.x < -500 || out.x > g_overlay_w + 500 || out.y < -500 || out.y > g_overlay_h + 500)
-		return false;
-	return true;
+	return (out.x > -500 && out.x < g_overlay_w + 500 && out.y > -500 && out.y < g_overlay_h + 500);
 }
 
 // bone-position aus bone_base lesen.
