@@ -50,7 +50,7 @@ inline void build_settings_json(char* buf, int maxlen) {
     snprintf(buf, maxlen,
         "{\"aim_fov\":%d,\"smooth\":%d,\"speed\":%d,\"rcs\":%d,"
         "\"predict\":%.1f,\"reaction\":%d,"
-        "\"priority\":%d,\"bones\":[%d,%d,%d,%d],"
+        "\"priority\":%d,\"bone_head\":%d,\"bone_neck\":%d,\"bone_chest\":%d,\"bone_pelvis\":%d,"
         "\"esp_box\":%d,\"esp_skel\":%d,\"esp_name\":%d,\"esp_dist\":%d,\"esp_health\":%d,"
         "\"box_style\":%d,\"esp_thick\":%.1f,\"skel_thick\":%.1f,"
         "\"radar\":%d,\"radar_zoom\":%.1f,"
@@ -61,7 +61,10 @@ inline void build_settings_json(char* buf, int maxlen) {
         "\"wp_lmg\":{\"s\":%d,\"r\":%d,\"p\":%.1f,\"c\":%d,\"sp\":%d},"
         "\"wp_sniper\":{\"s\":%d,\"r\":%d,\"p\":%.1f,\"c\":%d,\"sp\":%d},"
         "\"wp_shotgun\":{\"s\":%d,\"r\":%d,\"p\":%.1f,\"c\":%d,\"sp\":%d},"
-        "\"wp_pistol\":{\"s\":%d,\"r\":%d,\"p\":%.1f,\"c\":%d,\"sp\":%d}}",
+        "\"wp_pistol\":{\"s\":%d,\"r\":%d,\"p\":%.1f,\"c\":%d,\"sp\":%d},"
+        "\"name_ox\":%.3f,\"name_oy\":%.3f,\"dist_ox\":%.3f,\"dist_oy\":%.3f,"
+        "\"weapon_ox\":%.3f,\"weapon_oy\":%.3f,\"health_ox\":%.3f,\"health_oy\":%.3f,"
+        "\"head_dot\":%d}",
         zx::i_aim_fov, zx::i_smooth, zx::i_aimspeed, zx::i_rcs,
         zx::active_wp().predict, zx::active_wp().reaction,
         zx::i_priority, zx::b_bones[0], zx::b_bones[1], zx::b_bones[2], zx::b_bones[3],
@@ -75,16 +78,19 @@ inline void build_settings_json(char* buf, int maxlen) {
         zx::weapon_profiles[2].smooth, zx::weapon_profiles[2].reaction, zx::weapon_profiles[2].predict, zx::weapon_profiles[2].rcs, zx::weapon_profiles[2].speed,
         zx::weapon_profiles[3].smooth, zx::weapon_profiles[3].reaction, zx::weapon_profiles[3].predict, zx::weapon_profiles[3].rcs, zx::weapon_profiles[3].speed,
         zx::weapon_profiles[4].smooth, zx::weapon_profiles[4].reaction, zx::weapon_profiles[4].predict, zx::weapon_profiles[4].rcs, zx::weapon_profiles[4].speed,
-        zx::weapon_profiles[5].smooth, zx::weapon_profiles[5].reaction, zx::weapon_profiles[5].predict, zx::weapon_profiles[5].rcs, zx::weapon_profiles[5].speed
+        zx::weapon_profiles[5].smooth, zx::weapon_profiles[5].reaction, zx::weapon_profiles[5].predict, zx::weapon_profiles[5].rcs, zx::weapon_profiles[5].speed,
+        zx::f_name_ox, zx::f_name_oy, zx::f_dist_ox, zx::f_dist_oy,
+        zx::f_weapon_ox, zx::f_weapon_oy, zx::f_health_ox, zx::f_health_oy,
+        (int)zx::b_esp_head_dot
     );
 }
 
 // Config hochladen → Share-ID bekommen
 inline void share_config() {
-    char settings[2048] = {};
+    char settings[3072] = {};
     build_settings_json(settings, sizeof(settings));
     // JSON body mit name + author + settings
-    char body[2560];
+    char body[3584];
     // JSON-safe name
     char safe_name[72] = {};
     { int j = 0; for (int i = 0; zx::s_cfgname[i] && j < 70; i++) { if (zx::s_cfgname[i] == '"') safe_name[j++] = '\\'; safe_name[j++] = zx::s_cfgname[i]; } }
@@ -159,7 +165,11 @@ inline void load_config(const char* id) {
 
     zx::i_aim_fov = jint(s, "aim_fov", zx::i_aim_fov);
     zx::i_priority = jint(s, "priority", zx::i_priority);
-    zx::b_bones[0] = jint(s, "bones", zx::b_bones[0]); // shortcut: nur erster Wert
+    // bones: parse als einzelne Keys statt Array (Array-Parsing mit atoi geht kaputt)
+    zx::b_bones[0] = jint(s, "bone_head", zx::b_bones[0]);
+    zx::b_bones[1] = jint(s, "bone_neck", zx::b_bones[1]);
+    zx::b_bones[2] = jint(s, "bone_chest", zx::b_bones[2]);
+    zx::b_bones[3] = jint(s, "bone_pelvis", zx::b_bones[3]);
     zx::b_esp_box = jint(s, "esp_box", zx::b_esp_box);
     zx::b_esp_skel = jint(s, "esp_skel", zx::b_esp_skel);
     zx::b_esp_name = jint(s, "esp_name", zx::b_esp_name);
@@ -175,6 +185,16 @@ inline void load_config(const char* id) {
     zx::calc_sens_factor();
     zx::i_loot_rarity = jint(s, "loot_rarity", zx::i_loot_rarity);
     zx::b_loot_weapons_only = jint(s, "weapons_only", zx::b_loot_weapons_only);
+    // ESP layout offsets (drag-drop positions)
+    zx::f_name_ox = jfloat(s, "name_ox", zx::f_name_ox);
+    zx::f_name_oy = jfloat(s, "name_oy", zx::f_name_oy);
+    zx::f_dist_ox = jfloat(s, "dist_ox", zx::f_dist_ox);
+    zx::f_dist_oy = jfloat(s, "dist_oy", zx::f_dist_oy);
+    zx::f_weapon_ox = jfloat(s, "weapon_ox", zx::f_weapon_ox);
+    zx::f_weapon_oy = jfloat(s, "weapon_oy", zx::f_weapon_oy);
+    zx::f_health_ox = jfloat(s, "health_ox", zx::f_health_ox);
+    zx::f_health_oy = jfloat(s, "health_oy", zx::f_health_oy);
+    zx::b_esp_head_dot = jint(s, "head_dot", zx::b_esp_head_dot);
 
     // Waffen-Profile
     load_wp(s, "wp_ar", zx::weapon_profiles[0]);

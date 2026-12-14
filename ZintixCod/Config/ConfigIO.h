@@ -140,6 +140,10 @@ inline void save_all() {
     save_int("dma_retry", zx::i_dma_retry);
     save_int("dma_rate", zx::i_dma_rate);
     save_int("overlay_monitor", zx::i_overlay_monitor);
+    save_int("overlay_mode", zx::i_overlay_mode);
+    save_int("fps", zx::i_fps);
+    save_bool("vsync", zx::b_vsync);
+    save_bool("streamproof", zx::b_overlay_streamproof);
 
     end_save();
 }
@@ -280,6 +284,10 @@ inline void load_all() {
     load_int("dma_retry", zx::i_dma_retry);
     load_int("dma_rate", zx::i_dma_rate);
     load_int("overlay_monitor", zx::i_overlay_monitor);
+    load_int("overlay_mode", zx::i_overlay_mode);
+    load_int("fps", zx::i_fps);
+    load_bool("vsync", zx::b_vsync);
+    load_bool("streamproof", zx::b_overlay_streamproof);
 }
 
 } // namespace config

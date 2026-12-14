@@ -291,11 +291,14 @@ inline bool http_put(const char* url, const char* token, const std::string& body
 // --- Consensus API: Community-verified offsets ---
 
 inline bool consensus_submit(uint32_t pe_ts, const std::string& offsets_json, const char* hwid) {
-    char body[8192];
     char ts_hex[32]; snprintf(ts_hex, sizeof(ts_hex), "0x%08X", pe_ts);
-    // Escape offsets_json for embedding in JSON (it's already a JSON string)
-    snprintf(body, sizeof(body), "{\"pe_timestamp\":\"%s\",\"offsets_json\":%s,\"hwid\":\"%s\"}",
-        ts_hex, offsets_json.c_str(), hwid);
+    std::string body = "{\"pe_timestamp\":\"";
+    body += ts_hex;
+    body += "\",\"offsets_json\":";
+    body += offsets_json;
+    body += ",\"hwid\":\"";
+    body += hwid;
+    body += "\"}";
     char resp[2048] = {};
     bool ok = false;
     // Use cloudcfg-style POST to zintixdma.com
@@ -306,7 +309,7 @@ inline bool consensus_submit(uint32_t pe_ts, const std::string& offsets_json, co
     HINTERNET req = WinHttpOpenRequest(con, L"POST", L"/api/offsets/submit", nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE);
     if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false; }
     const wchar_t* hdrs = L"Content-Type: application/json\r\n";
-    BOOL sent = WinHttpSendRequest(req, hdrs, -1, (void*)body, (DWORD)strlen(body), (DWORD)strlen(body), 0);
+    BOOL sent = WinHttpSendRequest(req, hdrs, -1, (void*)body.c_str(), (DWORD)body.size(), (DWORD)body.size(), 0);
     if (sent && WinHttpReceiveResponse(req, nullptr)) {
         DWORD rd = 0;
         WinHttpReadData(req, resp, sizeof(resp) - 1, &rd);

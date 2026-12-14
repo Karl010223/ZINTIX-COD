@@ -69,7 +69,13 @@ struct PlayerSnap {
     int health;
     char name[37];
     // Bones (vorberechnet im DMA-Thread)
-    cod::Vec3 bones[7]; // 0=pelvis,1=tummy,2=mid,3=chest,4=neck,5=head,6=helmet
+    // 0-6: spine (pelvis,tummy,mid,chest,neck,head,helmet)
+    // 7-9: left arm (shoulder,elbow,wrist)
+    // 10-12: right arm (shoulder,elbow,wrist)
+    // 13-15: left leg (hip,knee,ankle)
+    // 16-18: right leg (hip,knee,ankle)
+    static constexpr int BONE_COUNT = 19;
+    cod::Vec3 bones[BONE_COUNT];
     bool has_bones;
 };
 
@@ -215,20 +221,37 @@ static void dma_thread_fn()
 
         // --- Phase 3: Bone-Positionen (braucht die mtx-Pointer aus Phase 2) ---
         struct BoneRaw { float x, y, z; };
-        BoneRaw bone_raw[cod::kMaxSlots][7] = {};
-        static const uint32_t logical_bone_ids[] = { cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
-            cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet };
+        BoneRaw bone_raw[cod::kMaxSlots][PlayerSnap::BONE_COUNT] = {};
+        static const uint32_t logical_bone_ids[PlayerSnap::BONE_COUNT] = {
+            // 0-6: spine
+            cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
+            cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet,
+            // 7-9: left arm
+            cod::bone::left_shoulder, cod::bone::left_elbow, cod::bone::left_wrist,
+            // 10-12: right arm
+            cod::bone::right_shoulder, cod::bone::right_elbow, cod::bone::right_wrist,
+            // 13-15: left leg
+            cod::bone::left_hip, cod::bone::left_knee, cod::bone::left_ankle,
+            // 16-18: right leg
+            cod::bone::right_hip, cod::bone::right_knee, cod::bone::right_ankle,
+        };
 
-        // Bone-Indices einmal auflösen (get_bone_index entschlüsselt den echten Matrix-Index)
-        static uint16_t resolved_bones[7] = {};
+        // Bone-Indices auflösen (get_bone_index entschlüsselt den echten Matrix-Index)
+        // Retry bei Fehlschlag (bone_base muss bereit sein)
+        static uint16_t resolved_bones[PlayerSnap::BONE_COUNT] = {};
         static bool bones_resolved = false;
-        if (!bones_resolved) {
-            for (int b = 0; b < 7; ++b)
+        if (!bones_resolved && cod::is_heap(bone_base)) {
+            bool all_ok = true;
+            for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
                 resolved_bones[b] = cod::get_bone_index(dma_read, nullptr, g_base, logical_bone_ids[b]);
-            bones_resolved = true;
-            printf("[DMA] Bone-Indices: ");
-            for (int b = 0; b < 7; ++b) printf("%d->%d ", logical_bone_ids[b], resolved_bones[b]);
-            printf("\n");
+                if (resolved_bones[b] == 0 && logical_bone_ids[b] != 0) all_ok = false;
+            }
+            if (all_ok) {
+                bones_resolved = true;
+                printf("[DMA] Bone-Indices resolved (%d bones)\n", PlayerSnap::BONE_COUNT);
+            } else {
+                printf("[DMA] Bone resolution incomplete, retrying next frame\n");
+            }
         }
 
         auto scatter3 = VMMDLL_Scatter_Initialize(g_vmm, g_pid, VMMDLL_FLAG_NOCACHE);
@@ -238,7 +261,7 @@ static void dma_thread_fn()
                 int i = valid_slots[v].idx;
                 auto mtx = details[i].bone_mtx;
                 if (!cod::is_heap(mtx)) continue;
-                for (int b = 0; b < 7; ++b) {
+                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
                     auto entry = mtx + (uint64_t)resolved_bones[b] * 0x20;
                     VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x0C, 4, (PBYTE)&bone_raw[i][b].x, nullptr);
                     VMMDLL_Scatter_PrepareEx(scatter3, entry + 0x1C, 4, (PBYTE)&bone_raw[i][b].y, nullptr);
@@ -276,14 +299,19 @@ static void dma_thread_fn()
             pl.has_bones = false;
             if (cod::is_heap(d.bone_mtx)) {
                 bool any = false;
-                for (int b = 0; b < 7; ++b) {
+                // Spine fallback fractions (indices 0-6)
+                static const float spine_frac[] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.7f, 0.9f, 1.0f };
+                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
                     auto& br = bone_raw[i][b];
                     if (std::fabs(br.x) < 200 && std::fabs(br.y) < 200 && std::fabs(br.z) < 200) {
                         pl.bones[b] = { d.pos.x + br.x, d.pos.y + br.y, d.pos.z + br.z };
                         any = true;
+                    } else if (b < 7) {
+                        pl.bones[b] = { d.pos.x, d.pos.y, d.pos.z + 70.0f * spine_frac[b] };
                     } else {
-                        float frac[] = { 0.0f, 0.15f, 0.3f, 0.5f, 0.7f, 0.9f, 1.0f };
-                        pl.bones[b] = { d.pos.x, d.pos.y, d.pos.z + 70.0f * frac[b] };
+                        // Limb fallback: use nearest spine bone position
+                        int spine_ref = (b <= 12) ? 4 : 0; // arms→neck, legs→pelvis
+                        pl.bones[b] = pl.bones[spine_ref];
                     }
                 }
                 pl.has_bones = any;
@@ -482,7 +510,7 @@ int main(int, char**)
     printf("[DMA] OK pid=%lu base=0x%llX\n", g_pid, (unsigned long long)g_base);
     zx::i_dma_state = 2;
 
-    // EXE-Update-Check (async, blockiert nicht)
+    // EXE-Update-Check (blockiert kurz beim Start, ~1-2s)
     printf("[UPDATE] Pruefe auf neue Version...\n");
     offsetsync::check_exe_update(zx::ZINTIX_VERSION);
 
@@ -601,7 +629,6 @@ int main(int, char**)
                 dl->AddCircle(ImVec2(scx, scy), r, IM_COL32(255, 255, 255, 50), 64);
             }
 
-            int drawn = 0;
             for (int i = 0; i < cod::kMaxSlots; ++i) {
                 const auto& pl = snap.players[i];
                 if (!pl.valid) continue;
@@ -614,43 +641,103 @@ int main(int, char**)
                 if (bh < 0) { bh = -bh; esp::Vec2i t = sf; sf = sh; sh = t; }
 
                 bool is_tm = (pl.team == snap.local_team && pl.team != 0);
-                ImU32 col = is_tm ? esp::col4(zx::col_team) : esp::col4(zx::col_visible);
+                const float* base_col = is_tm ? zx::col_team : zx::col_visible;
+                ImU32 col = esp::col4(base_col);
 
-                if (bh >= 2.0f && zx::b_esp_box) {
+                // --- Snaplines ---
+                if (zx::b_esp_snap) {
+                    dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y),
+                        IM_COL32(0, 0, 0, 40), 2.0f);
+                    dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y),
+                        esp::col4a(zx::b_esp_snap_col, 0.8f), 1.0f);
+                }
+
+                float box_cx = sh.x;
+
+                if (bh >= 2.0f) {
                     float bw = bh * 0.42f;
                     esp::Box2D box = { sh.x - bw*0.5f, sh.y, bw, bh, true };
-                    if (zx::i_box_style == 0) esp::draw_box_2d(dl, box, col, zx::f_esp_thick);
-                    else esp::draw_box_corner(dl, box, col, zx::f_esp_thick);
+
+                    // --- Box (alle 4 Styles) ---
+                    if (zx::b_esp_box) {
+                        switch (zx::i_box_style) {
+                            case 0: esp::draw_box_2d(dl, box, col, zx::f_esp_thick); break;
+                            case 1: esp::draw_box_corner(dl, box, col, zx::f_esp_thick); break;
+                            case 2: // Filled
+                                dl->AddRectFilled(ImVec2(box.x, box.y), ImVec2(box.x + box.w, box.y + box.h),
+                                    esp::col4a(base_col, 0.12f), 1.0f);
+                                esp::draw_box_corner(dl, box, col, zx::f_esp_thick);
+                                break;
+                            default: // 3D — use cached bones, no live DMA
+                                esp::draw_box_corner(dl, box, col, zx::f_esp_thick);
+                                break;
+                        }
+                    }
+
+                    // --- Healthbar (draggable position) ---
                     if (zx::b_esp_health) esp::draw_healthbar(dl, box, pl.health, 150);
+
+                    // --- Text labels (draggable offsets from box center) ---
+                    auto draw_ot = [&](const char* txt, ImU32 tc, float ox, float oy) {
+                        const ImVec2 sz = ImGui::CalcTextSize(txt);
+                        float tx = box_cx + ox * bh - sz.x * 0.5f;
+                        float ty = sh.y + oy * bh - sz.y * 0.5f;
+                        esp::draw_text_outline(dl, tx, ty, tc, txt);
+                    };
+
+                    if (zx::b_esp_name && pl.name[0])
+                        draw_ot(pl.name, esp::col4(zx::b_esp_name_col), zx::f_name_ox, zx::f_name_oy);
+                    if (zx::b_esp_dist) {
+                        char db[16]; snprintf(db, sizeof(db), "%.0fm", pl.dist);
+                        draw_ot(db, IM_COL32(200, 200, 200, 230), zx::f_dist_ox, zx::f_dist_oy);
+                    }
+                    if (zx::b_esp_weapon && pl.name[0]) // weapon name placeholder
+                        draw_ot("", esp::col4(zx::b_esp_weapon_col), zx::f_weapon_ox, zx::f_weapon_oy);
                 } else {
+                    // Far away: dot + text
                     dl->AddCircleFilled(ImVec2(sf.x, sf.y), 3.0f, col);
+                    if (zx::b_esp_dist) {
+                        char db[16]; snprintf(db, sizeof(db), "%.0fm", pl.dist);
+                        esp::draw_text_outline(dl, sf.x + 5, sf.y - 5, IM_COL32(200, 200, 200, 220), db);
+                    }
+                    if (zx::b_esp_name && pl.name[0])
+                        esp::draw_text_outline(dl, sf.x + 5, sf.y + 7, esp::col4(zx::b_esp_name_col), pl.name);
                 }
 
-                if (zx::b_esp_name && pl.name[0])
-                    esp::draw_text_shadow(dl, sh.x + 6, sh.y - 14, esp::col4(zx::b_esp_name_col), pl.name);
-                if (zx::b_esp_dist) {
-                    char db[16]; snprintf(db, sizeof(db), "%.0fm", pl.dist);
-                    esp::draw_text_shadow(dl, sf.x + 6, sf.y - 6, esp::col4(zx::b_esp_dist_col), db);
-                }
-                if (zx::b_esp_snap)
-                    dl->AddLine(ImVec2(scx, (float)g_screen_h), ImVec2(sf.x, sf.y), esp::col4(zx::b_esp_snap_col), 1.0f);
-
-                // Skeleton
+                // --- Full-body Skeleton (19 bones) ---
                 if (zx::b_esp_skel && pl.has_bones) {
                     ImU32 skel_col = esp::col4(zx::b_esp_skel_col);
-                    // Bone-Verbindungen: pelvis->tummy->mid->chest->neck->head->helmet
-                    static const int links[][2] = {{0,1},{1,2},{2,3},{3,4},{4,5},{5,6}};
+                    // Bone links: spine + arms + legs
+                    static const int links[][2] = {
+                        {0,1},{1,2},{2,3},{3,4},{4,5},{5,6}, // spine
+                        {4,7},{7,8},{8,9},     // left arm (neck→shoulder→elbow→wrist)
+                        {4,10},{10,11},{11,12}, // right arm
+                        {0,13},{13,14},{14,15}, // left leg (pelvis→hip→knee→ankle)
+                        {0,16},{16,17},{17,18}, // right leg
+                    };
                     for (auto& lk : links) {
                         esp::Vec2i sa{}, sb{};
                         if (esp::w2s_cam(snap.refdef, org, pl.bones[lk[0]], sa) &&
                             esp::w2s_cam(snap.refdef, org, pl.bones[lk[1]], sb)) {
-                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0,0,0,100), zx::f_skel_thick + 1);
+                            dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), IM_COL32(0,0,0,120), zx::f_skel_thick + 1.2f);
                             dl->AddLine(ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y), skel_col, zx::f_skel_thick);
                         }
                     }
+                    // Head circle
+                    if (zx::b_esp_head_dot) {
+                        esp::Vec2i hd{}, nk{};
+                        if (esp::w2s_cam(snap.refdef, org, pl.bones[5], hd)) {
+                            float r = 5.0f;
+                            if (esp::w2s_cam(snap.refdef, org, pl.bones[4], nk)) {
+                                float dx = hd.x - nk.x, dy = hd.y - nk.y;
+                                r = sqrtf(dx*dx + dy*dy) * 0.7f;
+                                if (r < 3.0f) r = 3.0f; if (r > 14.0f) r = 14.0f;
+                            }
+                            dl->AddCircle(ImVec2(hd.x, hd.y), r, IM_COL32(0,0,0,120), 16, zx::f_skel_thick + 1.2f);
+                            dl->AddCircle(ImVec2(hd.x, hd.y), r, skel_col, 16, zx::f_skel_thick);
+                        }
+                    }
                 }
-
-                ++drawn;
             }
 
             if (zx::b_radar) {

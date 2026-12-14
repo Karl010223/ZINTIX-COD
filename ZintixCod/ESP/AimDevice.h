@@ -35,7 +35,13 @@ public:
 	bool open(const char* port, int baud)
 	{
 		close();
-		handle_ = CreateFileA(port, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+		// COM10+ braucht \\.\-Prefix, COM1-9 funktioniert auch damit
+		char full[32] = {};
+		if (strncmp(port, "\\\\.\\", 4) != 0)
+			snprintf(full, sizeof(full), "\\\\.\\%s", port);
+		else
+			strncpy(full, port, sizeof(full) - 1);
+		handle_ = CreateFileA(full, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
 			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (handle_ == INVALID_HANDLE_VALUE) return false;
 
