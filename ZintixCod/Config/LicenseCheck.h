@@ -7,6 +7,7 @@
 #include <cstring>
 #include <shellapi.h>
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "msimg32.lib")
 
 namespace license {
 
