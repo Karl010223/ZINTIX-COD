@@ -471,13 +471,28 @@ int main(int, char**)
 
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO(); io.IniFilename = nullptr;
-    // Bessere Font: Default mit Oversampling gegen Pixeligkeit
-    ImFontConfig fc; fc.OversampleH = 3; fc.OversampleV = 2; fc.PixelSnapH = false;
-    io.Fonts->AddFontDefault(&fc);
-    // Groessere Font fuer Titel
-    ImFontConfig fc2; fc2.OversampleH = 3; fc2.OversampleV = 2; fc2.PixelSnapH = false;
-    zx::g_font_title = io.Fonts->AddFontDefault(&fc2);
-    if (zx::g_font_title) zx::g_font_title->Scale = 1.35f;
+    // Inter Font laden (neben der .exe)
+    {
+        char font_path[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, font_path, MAX_PATH);
+        char* slash = strrchr(font_path, '\\');
+        if (slash) *(slash + 1) = '\0';
+        strcat_s(font_path, "Inter-Medium.ttf");
+        ImFontConfig fc; fc.OversampleH = 3; fc.OversampleV = 2; fc.PixelSnapH = false;
+        ImFont* f = io.Fonts->AddFontFromFileTTF(font_path, 15.0f, &fc);
+        if (f) {
+            printf("[UI] Font geladen: Inter-Medium\n");
+            // Titel-Font (groesser)
+            ImFontConfig fc2; fc2.OversampleH = 3; fc2.OversampleV = 2; fc2.PixelSnapH = false;
+            zx::g_font_title = io.Fonts->AddFontFromFileTTF(font_path, 22.0f, &fc2);
+        } else {
+            printf("[UI] Inter-Medium.ttf nicht gefunden — verwende Default-Font\n");
+            fc.OversampleH = 3; fc.OversampleV = 2;
+            io.Fonts->AddFontDefault(&fc);
+            zx::g_font_title = io.Fonts->AddFontDefault(&fc);
+            if (zx::g_font_title) zx::g_font_title->Scale = 1.35f;
+        }
+    }
     ImGui_ImplWin32_Init(g_hwnd); ImGui_ImplDX11_Init(g_dev, g_ctx);
     // Anti-Aliasing aktivieren
     ImGui::GetStyle().AntiAliasedLines = true;
