@@ -916,11 +916,16 @@ int main(int, char**)
             const float scx = (float)g_screen_w * 0.5f, scy = (float)g_screen_h * 0.5f;
             const float max_d = (float)zx::i_espdist;
 
-            // FOV circle
+            // FOV circle (smoothed: verhindert Zucken durch instabilen refdef.fov)
             if (zx::b_draw_fov && zx::b_aimbot) {
+                static float smooth_fov_r = 0;
                 const float sfov = (snap.refdef.fov.x > 0.01f) ? atanf(snap.refdef.fov.x) * 2.0f * 57.2957795f : 90.0f;
-                float r = ((float)zx::i_aim_fov / sfov) * ((float)g_screen_w * 0.5f);
-                dl->AddCircle(ImVec2(scx, scy), r, IM_COL32(255, 255, 255, 50), 64);
+                float target_r = ((float)zx::i_aim_fov / sfov) * ((float)g_screen_w * 0.5f);
+                // Clamp auf sinnvollen Bereich
+                if (target_r < 10.0f) target_r = 10.0f;
+                if (target_r > (float)g_screen_w) target_r = (float)g_screen_w;
+                smooth_fov_r = (smooth_fov_r < 1.0f) ? target_r : smooth_fov_r + (target_r - smooth_fov_r) * 0.15f;
+                dl->AddCircle(ImVec2(scx, scy), smooth_fov_r, IM_COL32(255, 255, 255, 50), 64);
             }
 
             for (int i = 0; i < cod::kMaxSlots; ++i) {
@@ -1043,12 +1048,11 @@ int main(int, char**)
             }
 
             if (zx::b_radar) {
-                // Radar automatisch an Minimap-Position angepasst (COD/Warzone)
-                // Minimap oben links, skaliert mit Aufloesung
+                // Radar oben links, skaliert mit Aufloesung
                 const float scale = (float)g_screen_h / 1080.0f;
-                const float map_size = 164.0f * scale; // Minimap-Groesse
-                const float map_x = 30.0f * scale;     // Minimap X-Offset
-                const float map_y = 44.0f * scale;     // Minimap Y-Offset
+                const float map_size = 220.0f * scale; // größer als vorher (war 164)
+                const float map_x = 20.0f * scale;
+                const float map_y = 20.0f * scale;
                 float rr = map_size * 0.5f;
                 float rx = map_x + rr;
                 float ry = map_y + rr;

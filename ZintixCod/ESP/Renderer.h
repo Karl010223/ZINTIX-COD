@@ -337,8 +337,8 @@ inline void draw_fov_circle(ImDrawList* dl, const cod::RefDef& ref)
 inline void draw_radar_bg(ImDrawList* dl, float rx, float ry, float rr)
 {
 	// Viereckig + transparent (fuer Overlay auf Game-Minimap)
-	dl->AddRectFilled(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(5, 10, 20, 80), 4.0f);
-	dl->AddRect(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(47, 155, 255, 50), 4.0f, 0, 1.0f);
+	dl->AddRectFilled(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(5, 10, 20, 35), 4.0f);
+	dl->AddRect(ImVec2(rx - rr, ry - rr), ImVec2(rx + rr, ry + rr), IM_COL32(47, 155, 255, 30), 4.0f, 0, 1.0f);
 	// Fadenkreuz
 	dl->AddLine(ImVec2(rx - rr, ry), ImVec2(rx + rr, ry), IM_COL32(255, 255, 255, 15));
 	dl->AddLine(ImVec2(rx, ry - rr), ImVec2(rx, ry + rr), IM_COL32(255, 255, 255, 15));
