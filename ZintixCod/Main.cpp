@@ -165,6 +165,23 @@ inline ImU32 apply_alpha(ImU32 col, float a) {
 }
 
 // ===== DMA THREAD =====
+// SEH-safe decrypt wrapper (C-kompatibel, keine C++ Objekte mit Destruktoren)
+static int __declspec(noinline) safe_decrypt(
+    std::uint64_t* out_ci, std::uint64_t* out_cb, std::uint64_t base, std::uint64_t peb)
+{
+    __try {
+        *out_ci = cod::decrypt_client_info(dma_read, nullptr, base, peb);
+        if (cod::is_heap(*out_ci))
+            *out_cb = cod::decrypt_client_base(dma_read, nullptr, base, peb, *out_ci);
+        return 1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        printf("[DMA] CRASH in decrypt (0x%08X) — Offsets passen nicht zum Build\n",
+            GetExceptionCode());
+        *out_ci = 0; *out_cb = 0;
+        return 0;
+    }
+}
+
 static void dma_thread_fn()
 {
     printf("[DMA-Thread] Gestartet\n");
@@ -177,13 +194,13 @@ static void dma_thread_fn()
         snap.valid = false;
         DWORD now = GetTickCount();
 
-        // Decrypt (alle 500ms)
+        // Decrypt (alle 500ms) — in SEH-wrapper, crasht nicht bei falschen Offsets
         if (now - last_decrypt > 500 || !ci) {
-            ci = cod::decrypt_client_info(dma_read, nullptr, g_base, g_peb);
-            if (cod::is_heap(ci)) {
-                cb = cod::decrypt_client_base(dma_read, nullptr, g_base, g_peb, ci);
-                last_decrypt = now;
+            if (!safe_decrypt(&ci, &cb, g_base, g_peb)) {
+                Sleep(500); // bei Crash: 500ms warten, dann retry
+                continue;
             }
+            last_decrypt = now;
         }
         if (!cod::is_heap(ci) || !cod::is_heap(cb)) { Sleep(10); continue; }
 
