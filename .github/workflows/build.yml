@@ -51,7 +51,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path package | Out-Null
           Copy-Item $exe package
           foreach ($d in "vmm.dll","leechcore.dll","FTD3XX.dll") { Copy-Item "Lib\$d" package }
-          if (Test-Path "ZintixCod\Fonts\Inter-Medium.ttf") { Copy-Item "ZintixCod\Fonts\Inter-Medium.ttf" package }
           Compress-Archive -Path "package\*" -DestinationPath ZintixCod.zip -Force
           "SIZE_MB=$([math]::Round((Get-Item ZintixCod.zip).Length/1MB,1))" >> $env:GITHUB_ENV
           "SHA12=$((Get-FileHash $exe -Algorithm SHA256).Hash.Substring(0,12).ToLower())" >> $env:GITHUB_ENV

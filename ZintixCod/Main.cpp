@@ -30,6 +30,7 @@
 #include "Input/MakcuSimple.h"
 #include "ESP/AimDevice.h"
 #include "Config/ConfigIO.h"
+#include "Fonts/InterMediumData.h"
 #include "UI/zintix_menu.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -471,27 +472,15 @@ int main(int, char**)
 
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO(); io.IniFilename = nullptr;
-    // Inter Font laden (neben der .exe)
+    // Inter Font aus eingebettetem Byte-Array laden (keine externe Datei noetig)
     {
-        char font_path[MAX_PATH] = {};
-        GetModuleFileNameA(nullptr, font_path, MAX_PATH);
-        char* slash = strrchr(font_path, '\\');
-        if (slash) *(slash + 1) = '\0';
-        strcat_s(font_path, "Inter-Medium.ttf");
         ImFontConfig fc; fc.OversampleH = 3; fc.OversampleV = 2; fc.PixelSnapH = false;
-        ImFont* f = io.Fonts->AddFontFromFileTTF(font_path, 15.0f, &fc);
-        if (f) {
-            printf("[UI] Font geladen: Inter-Medium\n");
-            // Titel-Font (groesser)
-            ImFontConfig fc2; fc2.OversampleH = 3; fc2.OversampleV = 2; fc2.PixelSnapH = false;
-            zx::g_font_title = io.Fonts->AddFontFromFileTTF(font_path, 22.0f, &fc2);
-        } else {
-            printf("[UI] Inter-Medium.ttf nicht gefunden — verwende Default-Font\n");
-            fc.OversampleH = 3; fc.OversampleV = 2;
-            io.Fonts->AddFontDefault(&fc);
-            zx::g_font_title = io.Fonts->AddFontDefault(&fc);
-            if (zx::g_font_title) zx::g_font_title->Scale = 1.35f;
-        }
+        fc.FontDataOwnedByAtlas = false; // wir besitzen den Speicher, ImGui soll ihn nicht freigeben
+        io.Fonts->AddFontFromMemoryTTF((void*)inter_medium_ttf_data, inter_medium_ttf_size, 15.0f, &fc);
+        ImFontConfig fc2; fc2.OversampleH = 3; fc2.OversampleV = 2; fc2.PixelSnapH = false;
+        fc2.FontDataOwnedByAtlas = false;
+        zx::g_font_title = io.Fonts->AddFontFromMemoryTTF((void*)inter_medium_ttf_data, inter_medium_ttf_size, 22.0f, &fc2);
+        printf("[UI] Font: Inter-Medium (eingebettet)\n");
     }
     ImGui_ImplWin32_Init(g_hwnd); ImGui_ImplDX11_Init(g_dev, g_ctx);
     // Anti-Aliasing aktivieren
