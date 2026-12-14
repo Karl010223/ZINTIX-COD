@@ -147,39 +147,39 @@ struct StaleTracker {
 };
 static StaleTracker g_stale[cod::kMaxSlots]{};
 
-// --- Interpolation: smooth ESP positions between DMA frames ---
-struct LerpPlayer {
-    cod::Vec3 pos{}, head_pos{};
-    cod::Vec3 bones[PlayerSnap::BONE_COUNT]{};
+// --- Velocity Prediction: extrapoliert Position zwischen DMA-Updates ---
+struct PredictPlayer {
+    cod::Vec3 pos{}, vel{}; // letzte DMA-Position + geschätzte Geschwindigkeit
+    cod::Vec3 render_pos{}, render_head{};
+    DWORD last_update = 0;
     bool active = false;
 };
-static LerpPlayer g_lerp[cod::kMaxSlots]{};
+static PredictPlayer g_pred[cod::kMaxSlots]{};
 
-inline cod::Vec3 vec_lerp(const cod::Vec3& a, const cod::Vec3& b, float t) {
-    return { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t };
-}
-
-// Aktualisiert die Lerp-States Richtung aktueller Snap-Positionen
-// t = 0.3-0.5 pro Render-Frame ergibt smooth movement
-static void update_lerp(const FrameSnap& snap, float t) {
+static void update_predictions(const FrameSnap& snap) {
+    DWORD now = GetTickCount();
     for (int i = 0; i < cod::kMaxSlots; ++i) {
         const auto& pl = snap.players[i];
-        auto& lp = g_lerp[i];
-        if (!pl.valid) { lp.active = false; continue; }
-        if (!lp.active) {
-            // Erster Frame: direkt auf Position setzen (kein Lerp von 0,0,0)
-            lp.pos = pl.pos;
-            lp.head_pos = pl.head_pos;
-            for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) lp.bones[b] = pl.bones[b];
-            lp.active = true;
-        } else {
-            lp.pos = vec_lerp(lp.pos, pl.pos, t);
-            lp.head_pos = vec_lerp(lp.head_pos, pl.head_pos, t);
-            if (pl.has_bones) {
-                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b)
-                    lp.bones[b] = vec_lerp(lp.bones[b], pl.bones[b], t);
+        auto& pr = g_pred[i];
+        if (!pl.valid) { pr.active = false; continue; }
+        if (!pr.active) {
+            pr.pos = pl.pos; pr.vel = {}; pr.last_update = now; pr.active = true;
+        } else if (pr.last_update != 0) {
+            float dt_dma = (float)(now - pr.last_update) / 1000.0f;
+            if (dt_dma > 0.01f && dt_dma < 5.0f) {
+                // Geschwindigkeit aus Positionsänderung
+                pr.vel.x = (pl.pos.x - pr.pos.x) / dt_dma;
+                pr.vel.y = (pl.pos.y - pr.pos.y) / dt_dma;
+                pr.vel.z = (pl.pos.z - pr.pos.z) / dt_dma;
             }
+            pr.pos = pl.pos;
+            pr.last_update = now;
         }
+        // Extrapoliere: aktuelle Position + Geschwindigkeit * Zeit seit letztem DMA
+        float dt = (float)(now - pr.last_update) / 1000.0f;
+        if (dt > 2.0f) dt = 0; // zu alt, nicht extrapolieren
+        pr.render_pos = { pr.pos.x + pr.vel.x * dt, pr.pos.y + pr.vel.y * dt, pr.pos.z + pr.vel.z * dt };
+        pr.render_head = { pr.render_pos.x, pr.render_pos.y, pr.render_pos.z + 70.0f };
     }
 }
 
@@ -437,92 +437,20 @@ static void dma_thread_fn()
         };
         DetailData details[cod::kMaxSlots] = {};
 
+        // Scatter2: NUR Positionen lesen (names/health/bones deaktiviert = schnellerer Zyklus)
         auto scatter2 = safe_scatter_init();
         if (scatter2) {
             for (int v = 0; v < valid_count; ++v) {
                 auto& vs = valid_slots[v];
                 int i = vs.idx;
                 safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&details[i].pos);
-                // Name + Health aus name_array lesen
-                if (cod::is_heap(na_base)) {
-                    int idx = slots[i].name_idx;
-                    if (idx < 0 || idx >= 200) idx = i; // Fallback: Slot-Index
-                    auto ne = na_base + (uint64_t)idx * cod::name_array::size;
-                    safe_scatter_prep(scatter2, ne + cod::name_array::entry_health, 4, (PBYTE)&details[i].health);
-                    safe_scatter_prep(scatter2, ne + cod::name_array::entry_name, 36, (PBYTE)details[i].name);
-                    details[i].health_read = true;
-                }
-                if (cod::is_heap(bone_base)) {
-                    auto bp = bone_base + (uint64_t)i * cod::bone::size;
-                    safe_scatter_prep(scatter2, bp + cod::bone::offset, 8, (PBYTE)&details[i].bone_mtx);
-                }
             }
             safe_scatter_execute(scatter2);
             safe_scatter_close(scatter2);
         }
 
-        // --- Phase 3: Bone-Positionen (braucht die mtx-Pointer aus Phase 2) ---
-        struct BoneRaw { float x, y, z; };
-        BoneRaw bone_raw[cod::kMaxSlots][PlayerSnap::BONE_COUNT] = {};
-        static const uint32_t logical_bone_ids[PlayerSnap::BONE_COUNT] = {
-            // 0-6: spine
-            cod::bone::pelvis, cod::bone::tummy, cod::bone::mid,
-            cod::bone::chest, cod::bone::neck, cod::bone::head, cod::bone::helmet,
-            // 7-9: left arm
-            cod::bone::left_shoulder, cod::bone::left_elbow, cod::bone::left_wrist,
-            // 10-12: right arm
-            cod::bone::right_shoulder, cod::bone::right_elbow, cod::bone::right_wrist,
-            // 13-15: left leg
-            cod::bone::left_hip, cod::bone::left_knee, cod::bone::left_ankle,
-            // 16-18: right leg
-            cod::bone::right_hip, cod::bone::right_knee, cod::bone::right_ankle,
-        };
-
-        // Bone-Indices: erst get_bone_index versuchen, dann Fallback auf direkte IDs
-        static uint16_t resolved_bones[PlayerSnap::BONE_COUNT] = {};
-        static bool bones_resolved = false;
-        static int bone_attempts = 0;
-        if (!bones_resolved && cod::is_heap(bone_base)) {
-            if (bone_attempts < 5) {
-                // Versuche verschlüsselte Indices aufzulösen
-                bone_attempts++;
-                bool all_ok = true;
-                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
-                    resolved_bones[b] = cod::get_bone_index(safe_read, nullptr, g_base, logical_bone_ids[b]);
-                    if (resolved_bones[b] == 0 && logical_bone_ids[b] != 0) all_ok = false;
-                }
-                if (all_ok) {
-                    bones_resolved = true;
-                    printf("[DMA] Bone-Indices resolved (encrypted, %d bones)\n", PlayerSnap::BONE_COUNT);
-                }
-            }
-            if (!bones_resolved && bone_attempts >= 5) {
-                // Fallback: direkte IDs benutzen (funktioniert bei vielen Builds)
-                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b)
-                    resolved_bones[b] = (uint16_t)logical_bone_ids[b];
-                bones_resolved = true;
-                printf("[DMA] Bone-Indices: Fallback auf direkte IDs (%d bones)\n", PlayerSnap::BONE_COUNT);
-            }
-        }
-
-        auto scatter3 = safe_scatter_init();
-        bool has_bone_scatter = false;
-        if (scatter3) {
-            for (int v = 0; v < valid_count; ++v) {
-                int i = valid_slots[v].idx;
-                auto mtx = details[i].bone_mtx;
-                if (!cod::is_heap(mtx)) continue;
-                for (int b = 0; b < PlayerSnap::BONE_COUNT; ++b) {
-                    auto entry = mtx + (uint64_t)resolved_bones[b] * 0x20;
-                    safe_scatter_prep(scatter3, entry + 0x0C, 4, (PBYTE)&bone_raw[i][b].x);
-                    safe_scatter_prep(scatter3, entry + 0x1C, 4, (PBYTE)&bone_raw[i][b].y);
-                    safe_scatter_prep(scatter3, entry + 0x2C, 4, (PBYTE)&bone_raw[i][b].z);
-                    has_bone_scatter = true;
-                }
-            }
-            if (has_bone_scatter) safe_scatter_execute(scatter3);
-            safe_scatter_close(scatter3);
-        }
+        // Phase 3 (Bones) DEAKTIVIERT — Bone-Index-Verschlüsselung nicht geknackt
+        // Spart ~50% DMA-Bandbreite pro Zyklus
 
         // --- Ergebnis zusammenbauen ---
         int dbg_bad_pos = 0, dbg_dead = 0, dbg_far = 0;
@@ -1030,8 +958,8 @@ int main(int, char**)
         dl->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
 
         if (snap.valid && zx::b_esp) {
-            // Kein Lerp: direkte Position, null Lag
-            update_lerp(snap, 1.0f);
+            // Velocity Prediction: extrapoliert Positionen zwischen DMA-Updates
+            update_predictions(snap);
             const cod::Vec3& org = snap.cam_pos;
             const float scx = (float)g_screen_w * 0.5f, scy = (float)g_screen_h * 0.5f;
             const float max_d = (float)zx::i_espdist;
@@ -1051,13 +979,13 @@ int main(int, char**)
             for (int i = 0; i < cod::kMaxSlots; ++i) {
                 const auto& pl = snap.players[i];
                 if (!pl.valid) continue;
-                const auto& lp = g_lerp[i];
-                if (!lp.active) continue;
+                const auto& pr = g_pred[i];
+                if (!pr.active) continue;
 
-                // Benutze interpolierte Positionen statt roher Snap-Daten
+                // Benutze vorhergesagte Positionen (velocity prediction)
                 esp::Vec2i sf{}, sh{};
-                if (!esp::w2s_cam(snap.refdef, org, lp.pos, sf)) continue;
-                if (!esp::w2s_cam(snap.refdef, org, lp.head_pos, sh)) continue;
+                if (!esp::w2s_cam(snap.refdef, org, pr.render_pos, sf)) continue;
+                if (!esp::w2s_cam(snap.refdef, org, pr.render_head, sh)) continue;
 
                 float bh = sf.y - sh.y;
                 if (bh < 0) { bh = -bh; esp::Vec2i t = sf; sf = sh; sh = t; }
@@ -1130,8 +1058,8 @@ int main(int, char**)
                         esp::draw_text_outline(dl, sf.x + 5, sf.y + 7, esp::col4(zx::b_esp_name_col), pl.name);
                 }
 
-                // --- Full-body Skeleton (19 bones, interpoliert) ---
-                if (zx::b_esp_skel && pl.has_bones) {
+                // --- Full-body Skeleton (deaktiviert: Bone-Index-Verschlüsselung nicht geknackt) ---
+                if (false && zx::b_esp_skel && pl.has_bones) {
                     ImU32 skel_col = apply_alpha(esp::col4(zx::b_esp_skel_col), da);
                     ImU32 skel_bg = apply_alpha(IM_COL32(0, 0, 0, 120), da);
                     // Bone links: spine + arms + legs
