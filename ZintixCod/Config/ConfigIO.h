@@ -30,6 +30,17 @@ inline void save_all() {
     save_int("maxdist", zx::i_maxdist);
     save_bool("vischeck", zx::b_vischeck);
     save_bool("ignore_team", zx::b_ignore_team);
+    save_int("active_weapon", zx::i_active_weapon);
+
+    // Waffen-Profile
+    for (int w = 0; w < zx::WC_COUNT; w++) {
+        char k[32];
+        snprintf(k, sizeof(k), "wp%d_smooth", w);    save_int(k, zx::weapon_profiles[w].smooth);
+        snprintf(k, sizeof(k), "wp%d_reaction", w);   save_int(k, zx::weapon_profiles[w].reaction);
+        snprintf(k, sizeof(k), "wp%d_predict", w);    save_float(k, zx::weapon_profiles[w].predict);
+        snprintf(k, sizeof(k), "wp%d_rcs", w);        save_int(k, zx::weapon_profiles[w].rcs);
+        snprintf(k, sizeof(k), "wp%d_speed", w);      save_int(k, zx::weapon_profiles[w].speed);
+    }
 
     // ESP
     save_bool("esp", zx::b_esp);
@@ -142,6 +153,18 @@ inline void load_all() {
     load_int("maxdist", zx::i_maxdist);
     load_bool("vischeck", zx::b_vischeck);
     load_bool("ignore_team", zx::b_ignore_team);
+    load_int("active_weapon", zx::i_active_weapon);
+    if (zx::i_active_weapon < 0 || zx::i_active_weapon >= zx::WC_COUNT) zx::i_active_weapon = 0;
+
+    // Waffen-Profile
+    for (int w = 0; w < zx::WC_COUNT; w++) {
+        char k[32];
+        snprintf(k, sizeof(k), "wp%d_smooth", w);    load_int(k, zx::weapon_profiles[w].smooth);
+        snprintf(k, sizeof(k), "wp%d_reaction", w);   load_int(k, zx::weapon_profiles[w].reaction);
+        snprintf(k, sizeof(k), "wp%d_predict", w);    load_float(k, zx::weapon_profiles[w].predict);
+        snprintf(k, sizeof(k), "wp%d_rcs", w);        load_int(k, zx::weapon_profiles[w].rcs);
+        snprintf(k, sizeof(k), "wp%d_speed", w);      load_int(k, zx::weapon_profiles[w].speed);
+    }
 
     // ESP
     load_bool("esp", zx::b_esp);

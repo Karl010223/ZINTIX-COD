@@ -332,6 +332,7 @@ static void do_aimbot(const FrameSnap& snap)
 
     float best_d2c = 1e9f;
     float best_sx = 0, best_sy = 0;
+    int best_idx = -1;
 
     for (int i = 0; i < cod::kMaxSlots; ++i) {
         const auto& pl = snap.players[i];
@@ -349,15 +350,24 @@ static void do_aimbot(const FrameSnap& snap)
         best_d2c = d2c;
         best_sx = sp.x;
         best_sy = sp.y;
+        best_idx = i;
     }
+    if (best_idx < 0) return;
 
     if (best_d2c > fov_px) return;
+
+    // Reaktionszeit: warte bevor Aim startet
+    auto& wp = zx::active_wp();
+    static DWORD aim_start_time = 0;
+    static int last_target = -1;
+    if (best_idx != last_target) { aim_start_time = GetTickCount(); last_target = best_idx; }
+    if (wp.reaction > 0 && (GetTickCount() - aim_start_time) < (DWORD)wp.reaction) return;
 
     float dx = best_sx - cx;
     float dy = best_sy - cy;
 
-    float speed = (float)zx::i_aimspeed * 0.01f;
-    float smooth = (float)zx::i_smooth * 0.01f;
+    float speed = (float)wp.speed * 0.01f;
+    float smooth = (float)wp.smooth * 0.01f;
     float d = std::sqrt(dx*dx + dy*dy);
     float scale = speed / (1.0f + d * smooth * 0.05f);
     dx *= scale;

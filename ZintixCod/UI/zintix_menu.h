@@ -26,13 +26,6 @@ namespace zx {
     inline const char* const i_aimkey_items[] = { "Rechte Maustaste", "Linke Maustaste", "Maus 4", "Maus 5", "Shift" };
     inline int   i_aim_fov = 60;
     inline bool  b_draw_fov = true;
-    inline int   i_smooth_mode = 0;
-    inline const char* const i_smooth_mode_items[] = { "Advanced", "Basic", "Aim path" };
-    inline float f_curve[25] = {};
-    inline int   i_aimspeed = 65;
-    inline int   i_smooth = 35;
-    inline bool  b_predict = true;
-    inline int   i_rcs = 50;
     inline int   i_priority = 0;
     inline const char* const i_priority_items[] = { "Nächste zum Fadenkreuz", "Nächste Distanz", "Wenigste HP" };
     inline bool  b_bones[4] = { true, false, false, false };
@@ -40,6 +33,39 @@ namespace zx {
     inline int   i_maxdist = 300;
     inline bool  b_vischeck = true;
     inline bool  b_ignore_team = true;
+
+    // ── Waffen-Profile (pro Kategorie eigene Aimbot-Settings) ──
+    enum WeaponCat { WC_AR = 0, WC_SMG, WC_LMG, WC_SNIPER, WC_SHOTGUN, WC_PISTOL, WC_COUNT };
+    inline const char* const weapon_cat_names[] = { "AR", "SMG", "LMG", "Sniper", "Shotgun", "Pistol" };
+    struct WeaponProfile {
+        int   smooth;         // Smoothness 1-100
+        int   reaction;       // Reaktionszeit ms (0-200)
+        float predict;        // Prediction-Staerke 0.0-2.0
+        int   rcs;            // Recoil Control 0-100
+        int   speed;          // Aim Speed 0-100
+    };
+    inline WeaponProfile weapon_profiles[WC_COUNT] = {
+        { 35, 50, 1.0f, 50, 65 },  // AR: mittel
+        { 25, 30, 0.8f, 40, 75 },  // SMG: schneller, weniger smooth
+        { 40, 60, 1.2f, 60, 55 },  // LMG: langsamer, mehr recoil control
+        { 50, 80, 1.5f, 30, 45 },  // Sniper: sehr smooth, hohe prediction
+        { 15, 20, 0.5f, 20, 85 },  // Shotgun: schnell, wenig prediction
+        { 30, 40, 0.7f, 35, 70 },  // Pistol: mittel-schnell
+    };
+    inline int i_active_weapon = WC_AR; // aktuell aktive Waffe (wird spaeter automatisch erkannt)
+
+    // Aktives Profil (Shortcut fuer Aimbot-Code)
+    inline WeaponProfile& active_wp() { return weapon_profiles[i_active_weapon]; }
+
+    // Legacy-Kompatibilitaet (liest aus aktivem Profil)
+    inline int   i_smooth_mode = 0;
+    inline const char* const i_smooth_mode_items[] = { "Advanced", "Basic", "Aim path" };
+    inline float f_curve[25] = {};
+    // Diese werden jetzt aus active_wp() gelesen, bleiben fuer alten Code
+    inline int   i_aimspeed = 65;
+    inline int   i_smooth = 35;
+    inline bool  b_predict = true;
+    inline int   i_rcs = 50;
     inline bool  b_esp = true;
     inline bool  b_esp_box = true;
     inline float b_esp_box_col[4] = { 0.184f, 0.608f, 1.0f, 1.0f };
@@ -422,14 +448,33 @@ namespace zx {
             Check(T("Teammates ignorieren", "Ignore teammates"), &b_ignore_team);
             EndCard();
             ImGui::TableSetColumnIndex(1);
-            BeginCard("##c0_1_0", "Smoothing");
-            Segment("##i_smooth_mode", &i_smooth_mode, i_smooth_mode_items, IM_ARRAYSIZE(i_smooth_mode_items));
-            ImGui::TextDisabled("%s", "Curve preview"); ImGui::PlotLines("##f_curve", f_curve, IM_ARRAYSIZE(f_curve), 0, nullptr, -1.0f, 1.0f, ImVec2(-FLT_MIN, 92.0f));
-            Slider<int>("Aim Speed", &i_aimspeed, 0, 100, "%d%%");
-            Slider<int>("Smoothness", &i_smooth, 1, 100, "%d%%");
-            Check("Prediction", &b_predict);
-            Slider<int>("Recoil Control", &i_rcs, 0, 100, "%d%%");
+            // Waffen-Profile: Tabs pro Waffen-Kategorie
+            BeginCard("##c0_1_0", T("Waffen-Profile", "Weapon profiles"));
+            {
+                // Waffen-Tabs
+                static int wcat = i_active_weapon;
+                for (int w = 0; w < WC_COUNT; w++) {
+                    if (w > 0) ImGui::SameLine(0.0f, 2.0f);
+                    if (TabButton(weapon_cat_names[w], wcat == w, 48.0f)) wcat = w;
+                }
+                i_active_weapon = wcat;
+                ImGui::Spacing();
+                auto& wp = weapon_profiles[wcat];
+                // Settings pro Waffe
+                Slider<int>("Smoothness", &wp.smooth, 1, 100, "%d%%",
+                    T("Wie weich der Aim gleitet (hoch = legit)", "How smooth the aim glides"));
+                Slider<int>(T("Reaktionszeit", "Reaction time"), &wp.reaction, 0, 200, "%d ms",
+                    T("Verzoegerung bevor Aim startet", "Delay before aim starts"));
+                Slider<float>("Prediction", &wp.predict, 0.0f, 2.0f, "%.1f x",
+                    T("Wie weit bei schnellen Gegnern vorgezielt wird", "How far to lead fast-moving targets"));
+                Slider<int>("Recoil Control", &wp.rcs, 0, 100, "%d%%",
+                    T("Rueckstoss-Kompensation", "Recoil compensation"));
+                Slider<int>("Aim Speed", &wp.speed, 0, 100, "%d%%",
+                    T("Geschwindigkeit der Aim-Bewegung", "Speed of aim movement"));
+            }
             EndCard();
+            // Aktive Werte aus Profil in Legacy-Variablen synchronisieren
+            { auto& wp = active_wp(); i_smooth = wp.smooth; i_rcs = wp.rcs; i_aimspeed = wp.speed; }
             ImGui::EndTable();
         }
     }
