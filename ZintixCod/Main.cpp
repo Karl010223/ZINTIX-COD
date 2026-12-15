@@ -332,25 +332,55 @@ static void dma_thread_fn()
             if (cycle < 5) { char b[80]; snprintf(b,sizeof(b),"[DMA]  ci=0x%llX cb=0x%llX",(unsigned long long)ci,(unsigned long long)cb); DL(b); }
         }
         if (!cod::is_heap(ci) || !cod::is_heap(cb)) { if(cycle<5) DL("[DMA]  ci/cb invalid, skip"); Sleep(10); ++cycle; continue; }
-        if (cycle < 5) DL("[DMA]  refdef+cam...");
-        // RefDef (vieworg bei 0x18 ist Muell auf diesem Build — Dev bestaetigt)
-        auto rp = cod::get_refdef_ptr(safe_read, nullptr, g_base);
-        if (cod::is_heap(rp)) {
-            auto rd = cod::rd<cod::RefDef>(safe_read, nullptr, rp);
-            if (rd.width > 0 && rd.height > 0) snap.refdef = rd;
-        }
-        // Camera: Pos + Yaw in einem Block lesen (minimiert Frame-Versatz zu RefDef).
-        // Leichte Glaettung reduziert Zucken vom RefDef/Camera Frame-Mismatch.
+        if (cycle < 5) DL("[DMA]  refdef+cam (scatter-paired)...");
+        // RefDef + Camera in EINEM Scatter lesen: wenn sie getrennt gelesen werden,
+        // aendert das Spiel die Achsen zwischen den Reads → alle Boxen springen beim Drehen.
         snap.cam_pos = {}; snap.cam_yaw = 0;
-        auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
-        if (camBase != 0 && cod::is_heap(camBase)) {
-            struct CamBlock { cod::Vec3 pos; cod::Vec2 angles; };
-            auto cb_cam = cod::rd<CamBlock>(safe_read, nullptr, camBase + cod::camera::pos);
-            if (cod::plausible_pos(cb_cam.pos)) {
-                // Keine Glaettung: raw camera fuer W2S, sonst laggen alle Boxen beim Drehen
-                snap.cam_pos = cb_cam.pos;
+        {
+            // Step 1: beide Pointer in einem Scatter
+            cod::Key3 rd_enc{};
+            uint64_t camBase_val = 0;
+            auto sc_ptr = safe_scatter_init();
+            if (sc_ptr) {
+                safe_scatter_prep(sc_ptr, g_base + cod::globals::ref_def, 12, (PBYTE)&rd_enc);
+                safe_scatter_prep(sc_ptr, g_base + cod::camera::base, 8, (PBYTE)&camBase_val);
+                safe_scatter_execute(sc_ptr);
+                safe_scatter_close(sc_ptr);
             }
-            snap.cam_yaw = cb_cam.angles.y;
+
+            // RefDef pointer decrypt (reine Mathe, kein DMA)
+            uint64_t rp = 0;
+            {
+                const uint64_t addr = g_base + cod::globals::ref_def;
+                const uint64_t a0 = (uint64_t)rd_enc.ref2 ^ addr;
+                const uint64_t a4 = (uint64_t)rd_enc.ref2 ^ (addr + 4);
+                const uint32_t lower = (uint32_t)((uint32_t)rd_enc.ref0 ^ (uint32_t)(a0 * (a0 + 2)));
+                const uint32_t upper = (uint32_t)((uint32_t)rd_enc.ref1 ^ (uint32_t)(a4 * (a4 + 2)));
+                const uint64_t p = ((uint64_t)upper << 32) | lower;
+                rp = cod::is_heap(p) ? p : 0;
+            }
+
+            // Step 2: beide Structs in einem Scatter (gleicher DMA-Moment)
+            cod::RefDef rd_val{};
+            struct CamBlock { cod::Vec3 pos; cod::Vec2 angles; };
+            CamBlock cam_val{};
+            bool have_rd = cod::is_heap(rp);
+            bool have_cam = (camBase_val != 0 && cod::is_heap(camBase_val));
+            if (have_rd || have_cam) {
+                auto sc_data = safe_scatter_init();
+                if (sc_data) {
+                    if (have_rd)
+                        safe_scatter_prep(sc_data, rp, (DWORD)sizeof(cod::RefDef), (PBYTE)&rd_val);
+                    if (have_cam)
+                        safe_scatter_prep(sc_data, camBase_val + cod::camera::pos, (DWORD)sizeof(CamBlock), (PBYTE)&cam_val);
+                    safe_scatter_execute(sc_data);
+                    safe_scatter_close(sc_data);
+                }
+            }
+
+            if (rd_val.width > 0 && rd_val.height > 0) snap.refdef = rd_val;
+            if (cod::plausible_pos(cam_val.pos)) snap.cam_pos = cam_val.pos;
+            snap.cam_yaw = cam_val.angles.y;
         }
 
         if (cycle < 5) DL("[DMA]  local...");
@@ -460,6 +490,13 @@ static void dma_thread_fn()
                 DL(pb);
             }
             if (!cod::plausible_pos(p)) { dbg_bad_pos++; continue; }
+            // Sprung-Filter: wenn die Position >200 Units (Sprint-Max pro DMA-Zyklus)
+            // springt, ist das ein stale-Pointer-Dereference oder Respawn.
+            // Einmal skippen — naechster Zyklus liest den richtigen Wert.
+            if (g_stale[i].seen) {
+                const float jx = p.x - g_stale[i].last_pos.x, jy = p.y - g_stale[i].last_pos.y;
+                if (jx*jx + jy*jy > 200.0f * 200.0f) { dbg_bad_pos++; continue; }
+            }
             // Stale-Check: Position eingefroren = tot oder vom Server nicht mehr gestreamt
             g_stale[i].update(p);
             if (g_stale[i].is_stale()) { dbg_dead++; continue; }
