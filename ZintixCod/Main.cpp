@@ -188,10 +188,17 @@ static void update_predictions(const FrameSnap& snap) {
                 // Teleport/Respawn abfangen: >1200 u/s ist kein Laufen
                 const float sp2 = v.x*v.x + v.y*v.y + v.z*v.z;
                 if (sp2 > 1200.0f*1200.0f) v = {};
-                // Leicht glaetten, damit ein Ausreisser nicht die Box wegschiesst
-                pr.vel.x = pr.vel.x * 0.4f + v.x * 0.6f;
-                pr.vel.y = pr.vel.y * 0.4f + v.y * 0.6f;
-                pr.vel.z = pr.vel.z * 0.4f + v.z * 0.6f;
+                // Richtungswechsel: wenn dot(old_vel, new_vel) < 0 → Spieler hat
+                // umgedreht oder gestoppt. Velocity nullen statt durchglaetten,
+                // sonst schiesst die Box in die alte Richtung ueber.
+                const float dot = pr.vel.x * v.x + pr.vel.y * v.y;
+                if (dot < 0.0f) {
+                    pr.vel = {}; // hard reset bei Richtungswechsel
+                } else {
+                    pr.vel.x = pr.vel.x * 0.3f + v.x * 0.7f;
+                    pr.vel.y = pr.vel.y * 0.3f + v.y * 0.7f;
+                    pr.vel.z = pr.vel.z * 0.3f + v.z * 0.7f;
+                }
             } else {
                 pr.vel = {};
             }
@@ -203,7 +210,7 @@ static void update_predictions(const FrameSnap& snap) {
         // Jeden Render-Frame: vom letzten DMA-Stand aus vorwaerts rechnen
         float ahead = (float)(now - pr.dma_stamp) / 1000.0f;
         if (ahead < 0.0f) ahead = 0.0f;
-        if (ahead > 0.4f) ahead = 0.4f; // nie weiter als 400ms raten
+        if (ahead > 0.15f) ahead = 0.15f; // nie weiter als 150ms raten (400ms war zu viel → Overshoot)
         pr.render_pos = { pr.dma_pos.x + pr.vel.x * ahead,
                           pr.dma_pos.y + pr.vel.y * ahead,
                           pr.dma_pos.z + pr.vel.z * ahead };
@@ -335,21 +342,15 @@ static void dma_thread_fn()
         // Camera: Pos + Yaw in einem Block lesen (minimiert Frame-Versatz zu RefDef).
         // Leichte Glaettung reduziert Zucken vom RefDef/Camera Frame-Mismatch.
         snap.cam_pos = {}; snap.cam_yaw = 0;
-        static cod::Vec3 smooth_cam = {};
         auto camBase = cod::rd<std::uint64_t>(safe_read, nullptr, g_base + cod::camera::base);
         if (camBase != 0 && cod::is_heap(camBase)) {
             struct CamBlock { cod::Vec3 pos; cod::Vec2 angles; };
-            auto cb = cod::rd<CamBlock>(safe_read, nullptr, camBase + cod::camera::pos);
-            if (cod::plausible_pos(cb.pos)) {
-                // Glaettung: 80% neu + 20% alt (kaum Latenz, daempft Mismatch-Zucken)
-                if (cod::plausible_pos(smooth_cam)) {
-                    smooth_cam.x += (cb.pos.x - smooth_cam.x) * 0.8f;
-                    smooth_cam.y += (cb.pos.y - smooth_cam.y) * 0.8f;
-                    smooth_cam.z += (cb.pos.z - smooth_cam.z) * 0.8f;
-                } else smooth_cam = cb.pos;
-                snap.cam_pos = smooth_cam;
+            auto cb_cam = cod::rd<CamBlock>(safe_read, nullptr, camBase + cod::camera::pos);
+            if (cod::plausible_pos(cb_cam.pos)) {
+                // Keine Glaettung: raw camera fuer W2S, sonst laggen alle Boxen beim Drehen
+                snap.cam_pos = cb_cam.pos;
             }
-            snap.cam_yaw = cb.angles.y;
+            snap.cam_yaw = cb_cam.angles.y;
         }
 
         if (cycle < 5) DL("[DMA]  local...");
@@ -476,24 +477,39 @@ static void dma_thread_fn()
             ++snap.player_count;
         }
 
-        // --- World ESP: nur alle 500ms refreshen (teuer: 6000+ reads) ---
-        static DWORD last_world_read = 0;
+        // --- World ESP: inkrementell scannen (512 loot + 256 entities pro DMA-Zyklus) ---
+        // Vorher: alles auf einmal alle 500ms → 6000+ reads blockieren den Thread 100ms+
+        // Jetzt: kleine Haeppchen pro Zyklus, voller Scan in ~8 Zyklen, kein Stall.
+        static WorldItem world_build[FrameSnap::MAX_WORLD]{};  // Aufbau-Buffer
+        static int world_build_count = 0;
+        static int world_loot_cursor = 0;    // 0..4095
+        static int world_ent_cursor = 0;     // 0..2047
+        static uint64_t world_loot_base_cached = 0;
+        static bool world_scan_active = false;
+        constexpr int LOOT_CHUNK = 512;
+        constexpr int ENT_CHUNK = 256;
+
         static WorldItem world_cache[FrameSnap::MAX_WORLD]{};
         static int world_cache_count = 0;
-        const DWORD now_dma = GetTickCount();
-        const bool world_refresh = (now_dma - last_world_read >= 500);
 
-        if (world_refresh && zx::b_world && snap.valid) {
-            last_world_read = now_dma;
-            world_cache_count = 0;
+        if (zx::b_world && snap.valid) {
             const cod::Vec3& worg = snap.cam_pos;
             const float max_wd = (float)zx::i_world_dist;
 
-            // Loot-Array lesen (batch: gueltige Items sammeln, dann Positionen lesen)
-            const uint64_t loot_base = cod::rd<uint64_t>(safe_read, nullptr, g_base + cod::loot::ptr);
-            if (cod::is_heap(loot_base)) {
-                for (int li = 0; li < 4096 && world_cache_count < FrameSnap::MAX_WORLD; ++li) {
-                    const uint64_t entry = loot_base + (uint64_t)li * cod::loot::size;
+            // Neuen Scan starten wenn keiner laeuft
+            if (!world_scan_active) {
+                world_scan_active = true;
+                world_build_count = 0;
+                world_loot_cursor = 0;
+                world_ent_cursor = 0;
+                world_loot_base_cached = cod::rd<uint64_t>(safe_read, nullptr, g_base + cod::loot::ptr);
+            }
+
+            // Loot-Chunk scannen
+            if (world_loot_cursor < 4096 && cod::is_heap(world_loot_base_cached)) {
+                const int end = (world_loot_cursor + LOOT_CHUNK < 4096) ? world_loot_cursor + LOOT_CHUNK : 4096;
+                for (int li = world_loot_cursor; li < end && world_build_count < FrameSnap::MAX_WORLD; ++li) {
+                    const uint64_t entry = world_loot_base_cached + (uint64_t)li * cod::loot::size;
                     const auto v1 = cod::rd<uint8_t>(safe_read, nullptr, entry + cod::loot::valid1);
                     const auto v2 = cod::rd<uint8_t>(safe_read, nullptr, entry + cod::loot::valid2);
                     if (!v1 && !v2) continue;
@@ -502,7 +518,7 @@ static void dma_thread_fn()
                     const float dist = cod::dist_m(worg, pos);
                     if (dist > max_wd) continue;
                     const auto iid = cod::rd<uint16_t>(safe_read, nullptr, entry + 0x240);
-                    auto& w = world_cache[world_cache_count];
+                    auto& w = world_build[world_build_count];
                     w.pos = pos; w.dist = dist; w.item_id = iid; w.type = 0;
                     if (iid >= 100)      { strncpy(w.label, "Weapon", 15); if (!zx::b_w_weapons) continue; }
                     else if (iid >= 51 && iid <= 70)  { strncpy(w.label, "Ammo", 15);   if (!zx::b_w_ammo) continue; }
@@ -512,36 +528,47 @@ static void dma_thread_fn()
                     else if (iid >= 16 && iid <= 20)  { strncpy(w.label, "Gas Mask", 15); if (!zx::b_w_gasmask) continue; }
                     else if (iid >= 21 && iid <= 50)  { strncpy(w.label, "Killstreak", 15); if (!zx::b_w_killstreaks) continue; }
                     else { strncpy(w.label, "Loot", 15); if (!zx::b_w_crates) continue; }
-                    ++world_cache_count;
+                    ++world_build_count;
                 }
+                world_loot_cursor = end;
             }
-
-            // Entities (buy stations, vehicles, contracts, traps)
-            for (int ei = 0; ei < 2048 && world_cache_count < FrameSnap::MAX_WORLD; ++ei) {
-                const uint64_t e = g_base + cod::entity::predictedPlayerEntity + (uint64_t)ei * cod::entity::size;
-                const auto ev = cod::rd<uint8_t>(safe_read, nullptr, e + cod::entity::local_valid);
-                if (!ev) continue;
-                const auto et = cod::rd<uint16_t>(safe_read, nullptr, e + cod::entity::nextState_eType);
-                uint8_t wt; const char* wl; bool wen;
-                switch (et) {
-                    case 4:  wt = 1; wl = "Buy Station"; wen = zx::b_w_buystation; break;
-                    case 5:  wt = 2; wl = "Vehicle";     wen = zx::b_w_vehicles;    break;
-                    case 12: wt = 4; wl = "Contract";    wen = zx::b_w_contracts;   break;
-                    case 14: wt = 5; wl = "Trap";        wen = zx::b_w_traps;       break;
-                    default: continue;
+            // Entity-Chunk scannen (erst wenn loot fertig)
+            else if (world_ent_cursor < 2048) {
+                const int end = (world_ent_cursor + ENT_CHUNK < 2048) ? world_ent_cursor + ENT_CHUNK : 2048;
+                for (int ei = world_ent_cursor; ei < end && world_build_count < FrameSnap::MAX_WORLD; ++ei) {
+                    const uint64_t e = g_base + cod::entity::predictedPlayerEntity + (uint64_t)ei * cod::entity::size;
+                    const auto ev = cod::rd<uint8_t>(safe_read, nullptr, e + cod::entity::local_valid);
+                    if (!ev) continue;
+                    const auto et = cod::rd<uint16_t>(safe_read, nullptr, e + cod::entity::nextState_eType);
+                    uint8_t wt; const char* wl; bool wen;
+                    switch (et) {
+                        case 4:  wt = 1; wl = "Buy Station"; wen = zx::b_w_buystation; break;
+                        case 5:  wt = 2; wl = "Vehicle";     wen = zx::b_w_vehicles;    break;
+                        case 12: wt = 4; wl = "Contract";    wen = zx::b_w_contracts;   break;
+                        case 14: wt = 5; wl = "Trap";        wen = zx::b_w_traps;       break;
+                        default: continue;
+                    }
+                    if (!wen) continue;
+                    const auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, e + cod::entity::local_pos);
+                    if (!cod::plausible_pos(pos)) continue;
+                    const float dist = cod::dist_m(worg, pos);
+                    if (dist > max_wd) continue;
+                    auto& w = world_build[world_build_count];
+                    w.pos = pos; w.dist = dist; w.item_id = 0; w.type = wt;
+                    strncpy(w.label, wl, 15); w.label[15] = '\0';
+                    ++world_build_count;
                 }
-                if (!wen) continue;
-                const auto pos = cod::rd<cod::Vec3>(safe_read, nullptr, e + cod::entity::local_pos);
-                if (!cod::plausible_pos(pos)) continue;
-                const float dist = cod::dist_m(worg, pos);
-                if (dist > max_wd) continue;
-                auto& w = world_cache[world_cache_count];
-                w.pos = pos; w.dist = dist; w.item_id = 0; w.type = wt;
-                strncpy(w.label, wl, 15); w.label[15] = '\0';
-                ++world_cache_count;
+                world_ent_cursor = end;
+            }
+            // Scan komplett → in Cache uebernehmen, naechsten Scan starten
+            else {
+                world_cache_count = world_build_count;
+                if (world_build_count > 0)
+                    memcpy(world_cache, world_build, sizeof(WorldItem) * world_build_count);
+                world_scan_active = false;
             }
         }
-        // Immer: cache in snap kopieren (auch wenn kein refresh — dann letzten Stand behalten)
+        // Immer: cache in snap kopieren
         snap.world_count = world_cache_count;
         if (world_cache_count > 0)
             memcpy(snap.world, world_cache, sizeof(WorldItem) * world_cache_count);
