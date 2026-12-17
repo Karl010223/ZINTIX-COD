@@ -114,6 +114,53 @@ int main()
     assert(std::fabs(new_left - 890.0f) < 0.01f);
     assert(std::fabs(new_left - old_left - 20.0f) < 0.01f); // 20px Versatz behoben
 
+    // === Kopfhoehe aus echten Daten (update_predictions) ===
+    auto head_dz = [](float pos_z, float head_z) {
+        float dz = head_z - pos_z;
+        if (!(dz > 10.0f && dz < 90.0f)) dz = 70.0f;
+        return dz;
+    };
+    assert(std::fabs(head_dz(100.0f, 170.0f) - 70.0f) < 0.01f); // stehend
+    assert(std::fabs(head_dz(100.0f, 145.0f) - 45.0f) < 0.01f); // geduckt
+    assert(std::fabs(head_dz(100.0f, 122.0f) - 22.0f) < 0.01f); // liegend
+    assert(std::fabs(head_dz(100.0f, 100.0f) - 70.0f) < 0.01f); // head==pos -> Fallback
+    assert(std::fabs(head_dz(100.0f, 900.0f) - 70.0f) < 0.01f); // Muell -> Fallback
+    assert(std::fabs(head_dz(100.0f,  50.0f) - 70.0f) < 0.01f); // Kopf unter Fuss -> Fallback
+
+    // === Bone-Validierung ===
+    auto bone_ok = [](float bx, float by, float bz) {
+        return std::isfinite(bx) && std::isfinite(by) && std::isfinite(bz) &&
+               std::fabs(bx) <= 200.0f && std::fabs(by) <= 200.0f && std::fabs(bz) <= 200.0f;
+    };
+    assert(bone_ok(2.0f, -3.0f, 68.0f));      // plausibler Kopf-Offset
+    assert(!bone_ok(2.0f, -3.0f, 5000.0f));   // falscher Index
+    assert(!bone_ok(NAN, 0.0f, 68.0f));       // stale Matrix
+    // Kopf muss ueber dem Becken liegen
+    const float head_z = 168.0f, pelvis_z = 128.0f;
+    assert(head_z > pelvis_z + 10.0f);
+    assert(!(130.0f > pelvis_z + 10.0f));     // Kopf fast auf Beckenhoehe -> verwerfen
+
+    // === stance -> Hoehe ===
+    auto stance_h = [](uint8_t s) {
+        switch (s) { case 1: return 45.0f; case 2: return 22.0f; default: return 70.0f; }
+    };
+    assert(stance_h(0) == 70.0f);
+    assert(stance_h(1) == 45.0f);
+    assert(stance_h(2) == 22.0f);
+    assert(stance_h(99) == 70.0f);            // unbekannt -> stehend
+
+    // === Adaptiver Prediction-Deckel ===
+    auto cap = [](float interval) {
+        float c = interval * 2.0f;
+        if (c < 0.02f) c = 0.02f;
+        if (c > 0.15f) c = 0.15f;
+        return c;
+    };
+    assert(std::fabs(cap(0.002f) - 0.02f) < 1e-6f);  // 500 Hz DMA -> Untergrenze
+    assert(std::fabs(cap(0.030f) - 0.06f) < 1e-6f);  // 33 Hz  -> 60ms
+    assert(std::fabs(cap(0.200f) - 0.15f) < 1e-6f);  // 5 Hz   -> Obergrenze
+    assert(cap(0.002f) < cap(0.030f));               // schneller DMA = weniger Raten
+
     printf("alle ESP-Fix-Tests bestanden\n");
     return 0;
 }

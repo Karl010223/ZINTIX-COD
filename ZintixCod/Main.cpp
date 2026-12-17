@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <dwmapi.h>
 #include <d3d11.h>
+#include <timeapi.h>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -16,6 +17,7 @@
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "vmm.lib")
 #pragma comment(lib, "leechcore.lib")
 #pragma comment(lib, "FTD3XX.lib")
@@ -181,6 +183,26 @@ static PredictPlayer g_pred[cod::kMaxSlots]{};
 
 static void update_predictions(const FrameSnap& snap) {
     const DWORD now = GetTickCount();
+
+    // Gemessenen DMA-Abstand mitfuehren und die Extrapolation daran deckeln.
+    // Fester Deckel passt nie: zu klein -> Box haengt hinterher, zu gross -> sie
+    // schiesst ueber. 2x der gemessene Abstand ueberbrueckt genau eine verpasste
+    // Messung und nicht mehr.
+    static uint32_t last_gen = 0;
+    static DWORD last_stamp = 0;
+    static float dma_interval = 0.05f; // Startwert 50ms, regelt sich ein
+    if (snap.gen != last_gen) {
+        if (last_stamp != 0 && snap.stamp > last_stamp) {
+            const float iv = (float)(snap.stamp - last_stamp) / 1000.0f;
+            if (iv > 0.001f && iv < 0.5f) dma_interval = dma_interval * 0.8f + iv * 0.2f;
+        }
+        last_stamp = snap.stamp;
+        last_gen = snap.gen;
+    }
+    float ahead_cap = dma_interval * 2.0f;
+    if (ahead_cap < 0.02f) ahead_cap = 0.02f;
+    if (ahead_cap > 0.15f) ahead_cap = 0.15f;
+
     for (int i = 0; i < cod::kMaxSlots; ++i) {
         const auto& pl = snap.players[i];
         auto& pr = g_pred[i];
@@ -222,11 +244,15 @@ static void update_predictions(const FrameSnap& snap) {
         // Jeden Render-Frame: vom letzten DMA-Stand aus vorwaerts rechnen
         float ahead = (float)(now - pr.dma_stamp) / 1000.0f;
         if (ahead < 0.0f) ahead = 0.0f;
-        if (ahead > 0.15f) ahead = 0.15f; // nie weiter als 150ms raten (400ms war zu viel → Overshoot)
+        if (ahead > ahead_cap) ahead = ahead_cap;
         pr.render_pos = { pr.dma_pos.x + pr.vel.x * ahead,
                           pr.dma_pos.y + pr.vel.y * ahead,
                           pr.dma_pos.z + pr.vel.z * ahead };
-        pr.render_head = { pr.render_pos.x, pr.render_pos.y, pr.render_pos.z + 70.0f };
+        // Kopfhoehe aus den echten Daten ableiten statt fest +70: mit Bones stimmt
+        // sie in jeder Haltung, ohne Bones bleibt es die Stehend-Naeherung.
+        float head_dz = pl.head_pos.z - pl.pos.z;
+        if (!(head_dz > 10.0f && head_dz < 90.0f)) head_dz = 70.0f;
+        pr.render_head = { pr.render_pos.x, pr.render_pos.y, pr.render_pos.z + head_dz };
     }
 }
 
@@ -313,9 +339,17 @@ static void dma_thread_fn()
     fopen_s(&g_dlog, "zintix_dma.log", "w");
     DL("[DMA] loop start");
     DL("[DMA] declaring vars...");
-    std::uint64_t ci = 0, cb = 0;
+    std::uint64_t ci = 0, cb = 0, bb = 0;
     DWORD last_decrypt = 0;
     int cycle = 0;
+    // Bone-Indices werden einmal pro Session aufgeloest (get_bone_index kostet 2 Reads
+    // pro Bone, das Ergebnis ist pro Build stabil). -1 = noch nicht aufgeloest.
+    // Reihenfolge passt zu PlayerSnap::bones: [0]=pelvis [3]=chest [4]=neck [5]=head
+    int bone_idx_resolved[4] = { -1, -1, -1, -1 };          // pelvis, chest, neck, head
+    const uintptr_t bone_raw[4] = { cod::bone::pelvis, cod::bone::chest,
+                                    cod::bone::neck,   cod::bone::head };
+    const int bone_dst[4] = { 0, 3, 4, 5 };                 // Index in PlayerSnap::bones
+    bool bones_online = false;
     uint32_t g_dma_gen = 0;
     DWORD cycle_ms_sum = 0, last_perf_log = GetTickCount();
     int cycle_ms_n = 0;
@@ -340,8 +374,32 @@ static void dma_thread_fn()
                 if (cycle < 5) DL("[DMA]  decrypt_client_base...");
                 cb = cod::decrypt_client_base(safe_read, nullptr, g_base, g_peb, ci);
             }
+            // bone_base: inert solange die RVAs in decrypt_bone_base nicht zum Build
+            // passen — dann kommt kein Heap-Pointer raus und der ESP faellt auf die
+            // +70-Naeherung zurueck. Kein Risiko, nur ein Read alle 2s.
+            bb = cod::decrypt_bone_base(safe_read, nullptr, g_base, g_peb);
+            if (!cod::is_heap(bb)) bb = 0;
             last_decrypt = now;
-            if (cycle < 5) { char b[80]; snprintf(b,sizeof(b),"[DMA]  ci=0x%llX cb=0x%llX",(unsigned long long)ci,(unsigned long long)cb); DL(b); }
+            if (cycle < 5) { char b[120]; snprintf(b,sizeof(b),"[DMA]  ci=0x%llX cb=0x%llX bb=0x%llX",
+                (unsigned long long)ci,(unsigned long long)cb,(unsigned long long)bb); DL(b); }
+        }
+
+        // Bone-Indices einmalig aufloesen, sobald bone_base steht.
+        // bone_idx_tried verhindert, dass ein Fehlschlag jeden Zyklus 8 Reads kostet.
+        static bool bone_idx_tried = false;
+        if (bb && !bone_idx_tried) {
+            bone_idx_tried = true;
+            bool ok = true;
+            for (int k = 0; k < 4; ++k) {
+                const uint16_t ri = cod::get_bone_index(safe_read, nullptr, g_base, (uint32_t)bone_raw[k]);
+                if (ri == 0 || ri > 0x400) { ok = false; break; } // unplausibel -> Bones aus
+                bone_idx_resolved[k] = (int)ri;
+            }
+            bones_online = ok;
+            char b[120]; snprintf(b,sizeof(b),"[DMA]  bone idx: pelvis=%d chest=%d neck=%d head=%d online=%d",
+                bone_idx_resolved[0], bone_idx_resolved[1], bone_idx_resolved[2], bone_idx_resolved[3], (int)ok);
+            DL(b);
+            if (!ok) for (int k = 0; k < 4; ++k) bone_idx_resolved[k] = -1;
         }
         if (!cod::is_heap(ci) || !cod::is_heap(cb)) { if(cycle<5) DL("[DMA]  ci/cb invalid, skip"); Sleep(10); ++cycle; continue; }
         if (cycle < 5) DL("[DMA]  refdef+cam (scatter-paired)...");
@@ -433,10 +491,18 @@ static void dma_thread_fn()
         static uint8_t teampos[cod::kMaxSlots][kTeamPosCap];
         memset(teampos, 0, sizeof(teampos));
 
+        // player::size ist 0x3080 — jeder Slot liegt auf eigenen Pages. Alle 200 Slots
+        // jeden Zyklus zu lesen sind ~400 Page-Fetches (~1.6 MB) fuer typisch 20-60
+        // belegte Slots. Darum: voller valid-Scan nur alle 8 Zyklen, dazwischen nur
+        // die zuletzt belegten. Ein neu gespawnter Spieler kommt max. 8 Zyklen spaeter.
+        static bool slot_occupied[cod::kMaxSlots] = {};
+        const bool full_scan = (cycle % 8 == 0);
+
         auto scatter1 = safe_scatter_init();
         if (scatter1) {
             for (int i = 0; i < cod::kMaxSlots; ++i) {
                 if (i == snap.local_idx) continue;
+                if (!full_scan && !slot_occupied[i]) continue;
                 auto pa = cb + (std::uint64_t)i * cod::player::size;
                 safe_scatter_prep(scatter1, pa + cod::player::valid, 1, (PBYTE)&slots[i].valid);
                 if (teampos_len) {
@@ -450,9 +516,15 @@ static void dma_thread_fn()
             safe_scatter_close(scatter1);
             if (teampos_len) {
                 for (int i = 0; i < cod::kMaxSlots; ++i) {
+                    if (!full_scan && !slot_occupied[i]) continue;
                     slots[i].team = teampos[i][0];
                     memcpy(&slots[i].pos_ptr, &teampos[i][pos_in_block], 8);
                 }
+            }
+            // Belegung nur im vollen Scan neu setzen; dazwischen darf ein Slot
+            // ausfallen (valid=0) ohne dass er bis zum naechsten Scan verschwindet.
+            if (full_scan) {
+                for (int i = 0; i < cod::kMaxSlots; ++i) slot_occupied[i] = (slots[i].valid != 0);
             }
         }
 
@@ -478,9 +550,10 @@ static void dma_thread_fn()
             DL(fb);
         }
 
-        // Scatter2: Positionen + name_index der gueltigen Spieler
+        // Scatter2: Positionen + name_index + stance der gueltigen Spieler
         cod::Vec3 pos_buf[cod::kMaxSlots] = {};
         int32_t nameidx_buf[cod::kMaxSlots];
+        uint8_t stance_buf[cod::kMaxSlots] = {};
         for (int i = 0; i < cod::kMaxSlots; ++i) nameidx_buf[i] = -1;
         auto scatter2 = safe_scatter_init();
         if (scatter2) {
@@ -489,6 +562,10 @@ static void dma_thread_fn()
                 safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&pos_buf[vs.idx]);
                 if (cod::player::name_index)
                     safe_scatter_prep(scatter2, vs.pa + cod::player::name_index, 4, (PBYTE)&nameidx_buf[vs.idx]);
+                // Inert solange player::stance == 0. Traegst du den Offset ein,
+                // greift die Haltungs-Hoehe sofort — ohne weitere Codeaenderung.
+                if (cod::player::stance)
+                    safe_scatter_prep(scatter2, vs.pa + cod::player::stance, 1, (PBYTE)&stance_buf[vs.idx]);
             }
             safe_scatter_execute(scatter2);
             safe_scatter_close(scatter2);
@@ -546,7 +623,17 @@ static void dma_thread_fn()
             pl.valid = true;
             pl.team = slots[i].team;
             pl.pos = p;
-            pl.head_pos = { p.x, p.y, p.z + 70.0f };
+            // Kopfhoehe: Bones ueberschreiben das spaeter, falls sie stehen.
+            // Mit stance-Offset schon hier richtig, sonst Stehend-Naeherung.
+            float hz = 70.0f;
+            if (cod::player::stance) {
+                switch (stance_buf[i]) {
+                    case 1: hz = 45.0f; break; // geduckt
+                    case 2: hz = 22.0f; break; // liegend
+                    default: hz = 70.0f; break; // stehend
+                }
+            }
+            pl.head_pos = { p.x, p.y, p.z + hz };
             pl.dist = dist;
             pl.health = 150;
             pl.name[0] = '\0';
@@ -570,6 +657,68 @@ static void dma_thread_fn()
                 }
             }
             ++snap.player_count;
+        }
+
+        // --- Bones: echte Kopf-/Koerperposition statt pos.z + 70 ---
+        // Zwei Scatter: erst die Matrix-Zeiger, dann je Bone ein 0x30-Block.
+        // Die drei Floats liegen bei +0x0C/+0x1C/+0x2C und sind relativ zu pos.
+        // Faellt komplett aus wenn bone_base oder die Indices nicht stehen.
+        if (bones_online && bb && valid_count > 0) {
+            uint64_t mtx[cod::kMaxSlots] = {};
+            auto sc_mtx = safe_scatter_init();
+            if (sc_mtx) {
+                for (int v = 0; v < valid_count; ++v) {
+                    const int i = valid_slots[v].idx;
+                    if (!snap.players[i].valid) continue;
+                    const uint64_t bp = bb + (uint64_t)i * cod::bone::size;
+                    if (!cod::is_heap(bp)) continue;
+                    safe_scatter_prep(sc_mtx, bp + cod::bone::offset, 8, (PBYTE)&mtx[i]);
+                }
+                safe_scatter_execute(sc_mtx);
+                safe_scatter_close(sc_mtx);
+            }
+
+            static uint8_t bone_blk[cod::kMaxSlots][4][0x30];
+            memset(bone_blk, 0, sizeof(bone_blk));
+            auto sc_bone = safe_scatter_init();
+            if (sc_bone) {
+                for (int v = 0; v < valid_count; ++v) {
+                    const int i = valid_slots[v].idx;
+                    if (!snap.players[i].valid || !cod::is_heap(mtx[i])) continue;
+                    for (int k = 0; k < 4; ++k)
+                        safe_scatter_prep(sc_bone, mtx[i] + (uint64_t)bone_idx_resolved[k] * 0x20,
+                                          0x30, (PBYTE)bone_blk[i][k]);
+                }
+                safe_scatter_execute(sc_bone);
+                safe_scatter_close(sc_bone);
+            }
+
+            for (int v = 0; v < valid_count; ++v) {
+                const int i = valid_slots[v].idx;
+                auto& pl = snap.players[i];
+                if (!pl.valid || !cod::is_heap(mtx[i])) continue;
+                bool all_ok = true;
+                cod::Vec3 got[4];
+                for (int k = 0; k < 4 && all_ok; ++k) {
+                    float bx, by, bz;
+                    memcpy(&bx, bone_blk[i][k] + 0x0C, 4);
+                    memcpy(&by, bone_blk[i][k] + 0x1C, 4);
+                    memcpy(&bz, bone_blk[i][k] + 0x2C, 4);
+                    // Bones sind Offsets zum Spieler-Origin: alles ueber 200 Units
+                    // ist Muell (falscher Index oder stale Matrix).
+                    if (!std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz) ||
+                        std::fabs(bx) > 200.0f || std::fabs(by) > 200.0f || std::fabs(bz) > 200.0f) {
+                        all_ok = false; break;
+                    }
+                    got[k] = { pl.pos.x + bx, pl.pos.y + by, pl.pos.z + bz };
+                }
+                // Kopf muss ueber dem Becken liegen, sonst stimmt die Zuordnung nicht
+                if (all_ok && got[3].z > got[0].z + 10.0f) {
+                    for (int k = 0; k < 4; ++k) pl.bones[bone_dst[k]] = got[k];
+                    pl.head_pos = got[3];
+                    pl.has_bones = true;
+                }
+            }
         }
 
         // --- World ESP: inkrementell scannen (512 loot + 256 entities pro DMA-Zyklus) ---
@@ -748,8 +897,15 @@ static void do_aimbot(const FrameSnap& snap)
         // woanders hin als die Box steht.
         const auto& pr = g_pred[i];
         const cod::Vec3 base = pr.active ? pr.render_pos : pl.pos;
-        cod::Vec3 target = pl.has_bones ? pl.bones[bone_snap_idx]
-            : cod::Vec3{ base.x, base.y, base.z + bone_z_fallback };
+        cod::Vec3 target;
+        if (pl.has_bones) {
+            // Bone-Hoehe relativ zum Origin nehmen und auf die vorhergesagte
+            // Position legen — der Bone selbst ist vom letzten DMA-Stand.
+            const float bz = pl.bones[bone_snap_idx].z - pl.pos.z;
+            target = { base.x, base.y, base.z + ((bz > 5.0f && bz < 90.0f) ? bz : bone_z_fallback) };
+        } else {
+            target = { base.x, base.y, base.z + bone_z_fallback };
+        }
         esp::Vec2i sp{};
         if (!esp::w2s_cam(snap.refdef, snap.cam_pos, target, sp)) continue;
 
@@ -823,6 +979,11 @@ LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 int main(int, char**)
 {
     SetUnhandledExceptionFilter(CrashHandler);
+    // Windows-Timer auf 1ms: ohne das schlaeft Sleep(1) ~15.6ms (Default-Granularitaet)
+    // und deckelt den DMA-Thread auf ~64 Hz, egal wie schnell die Karte ist.
+    timeBeginPeriod(1);
+    // DMA-Thread darf nicht vom Render-Thread verdraengt werden (nur 2 Kerne).
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
     signal(SIGABRT, AbortHandler);
     std::set_terminate(TerminateHandler);
     _set_abort_behavior(0, _WRITE_ABORT_MSG); // keine CRT-MessageBox
@@ -1022,6 +1183,7 @@ int main(int, char**)
     }
 
     std::thread dma_thr(dma_thread_fn);
+    SetThreadPriority(dma_thr.native_handle(), THREAD_PRIORITY_ABOVE_NORMAL);
     L("[STEP] DMA thread started, entering render loop...");
 
     MSG msg{};
@@ -1279,5 +1441,6 @@ done:
     if (g_ctx) g_ctx->Release(); if (g_dev) g_dev->Release();
     aim::disconnect_device();
     if (g_vmm) VMMDLL_Close(g_vmm);
+    timeEndPeriod(1);
     return 0;
 }
