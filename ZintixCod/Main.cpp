@@ -141,6 +141,7 @@ struct StaleTracker {
     cod::Vec3 last_pos{};
     DWORD moved_at = 0;     // wann sich die Position zuletzt geaendert hat
     bool seen = false;
+    uint8_t jump_rejects = 0; // aufeinanderfolgende Sprung-Filter-Treffer
     static constexpr DWORD kStaleMs = 6000;
     bool is_stale() const { return seen && (GetTickCount() - moved_at) > kStaleMs; }
     void update(const cod::Vec3& pos) {
@@ -148,8 +149,19 @@ struct StaleTracker {
         if (!seen || dx*dx + dy*dy + dz*dz > 1.0f) moved_at = GetTickCount();
         last_pos = pos;
         seen = true;
+        jump_rejects = 0;
     }
-    void reset() { seen = false; moved_at = 0; last_pos = {}; }
+    // true = Position verwerfen. Nach 2 Rejects in Folge wird akzeptiert, sonst
+    // bleibt last_pos fuer immer alt und der Spieler ist dauerhaft rausgefiltert
+    // (Fahrzeug, Fallschirm, Zipline, Redeploy bewegen sich legitim sehr weit).
+    bool reject_jump(const cod::Vec3& pos, float max_units) {
+        if (!seen) return false;
+        const float dx = pos.x - last_pos.x, dy = pos.y - last_pos.y;
+        if (dx*dx + dy*dy <= max_units * max_units) { jump_rejects = 0; return false; }
+        if (++jump_rejects >= 2) { jump_rejects = 0; return false; } // echter Teleport
+        return true;
+    }
+    void reset() { seen = false; moved_at = 0; last_pos = {}; jump_rejects = 0; }
 };
 static StaleTracker g_stale[cod::kMaxSlots]{};
 
@@ -466,16 +478,47 @@ static void dma_thread_fn()
             DL(fb);
         }
 
-        // Scatter2: nur die Positionen der gueltigen Spieler
+        // Scatter2: Positionen + name_index der gueltigen Spieler
         cod::Vec3 pos_buf[cod::kMaxSlots] = {};
+        int32_t nameidx_buf[cod::kMaxSlots];
+        for (int i = 0; i < cod::kMaxSlots; ++i) nameidx_buf[i] = -1;
         auto scatter2 = safe_scatter_init();
         if (scatter2) {
             for (int v = 0; v < valid_count; ++v) {
                 auto& vs = valid_slots[v];
                 safe_scatter_prep(scatter2, vs.pos_ptr + cod::player::pos_data, 12, (PBYTE)&pos_buf[vs.idx]);
+                if (cod::player::name_index)
+                    safe_scatter_prep(scatter2, vs.pa + cod::player::name_index, 4, (PBYTE)&nameidx_buf[vs.idx]);
             }
             safe_scatter_execute(scatter2);
             safe_scatter_close(scatter2);
+        }
+
+        // --- Scatter3: Name + Health aus dem name_array ---
+        // Bisher hart auf health=150 / name="" gesetzt, dadurch hat die Healthbar nie
+        // gezeichnet (sie haengt an pl.name[0]) und Namen nie. name_array::ptr ist
+        // unbestaetigt, deshalb wird jeder Eintrag hart validiert und sonst verworfen.
+        constexpr size_t kNameEntry = 0xD0;
+        static uint8_t name_ent[cod::kMaxSlots][kNameEntry];
+        bool have_names = false;
+        if (cod::name_array::ptr && cod::name_array::size == kNameEntry) {
+            const uint64_t na = cod::rd<uint64_t>(safe_read, nullptr, g_base + cod::name_array::ptr);
+            if (cod::is_heap(na)) {
+                memset(name_ent, 0, sizeof(name_ent));
+                auto scatter3 = safe_scatter_init();
+                if (scatter3) {
+                    for (int v = 0; v < valid_count; ++v) {
+                        const int i = valid_slots[v].idx;
+                        const int ni = nameidx_buf[i];
+                        if (ni < 0 || ni >= cod::kMaxSlots) continue;
+                        safe_scatter_prep(scatter3, na + (uint64_t)ni * kNameEntry,
+                                          (DWORD)kNameEntry, (PBYTE)name_ent[i]);
+                    }
+                    safe_scatter_execute(scatter3);
+                    safe_scatter_close(scatter3);
+                    have_names = true;
+                }
+            }
         }
 
         // --- Ergebnis zusammenbauen ---
@@ -490,13 +533,10 @@ static void dma_thread_fn()
                 DL(pb);
             }
             if (!cod::plausible_pos(p)) { dbg_bad_pos++; continue; }
-            // Sprung-Filter: wenn die Position >200 Units (Sprint-Max pro DMA-Zyklus)
-            // springt, ist das ein stale-Pointer-Dereference oder Respawn.
-            // Einmal skippen — naechster Zyklus liest den richtigen Wert.
-            if (g_stale[i].seen) {
-                const float jx = p.x - g_stale[i].last_pos.x, jy = p.y - g_stale[i].last_pos.y;
-                if (jx*jx + jy*jy > 200.0f * 200.0f) { dbg_bad_pos++; continue; }
-            }
+            // Sprung-Filter gegen stale-Pointer-Dereference aus Phase1/Phase2-Race.
+            // 400 Units: Fahrzeuge schaffen ~1000 u/s, bei 200ms Zyklus sind das 200.
+            // Nach 2 Rejects wird akzeptiert (echter Teleport/Redeploy).
+            if (g_stale[i].reject_jump(p, 400.0f)) { dbg_bad_pos++; continue; }
             // Stale-Check: Position eingefroren = tot oder vom Server nicht mehr gestreamt
             g_stale[i].update(p);
             if (g_stale[i].is_stale()) { dbg_dead++; continue; }
@@ -508,9 +548,27 @@ static void dma_thread_fn()
             pl.pos = p;
             pl.head_pos = { p.x, p.y, p.z + 70.0f };
             pl.dist = dist;
-            pl.health = 150;   // ohne name_array kein echter Wert
-            pl.name[0] = '\0'; // dito
+            pl.health = 150;
+            pl.name[0] = '\0';
             pl.has_bones = false; // Bone-Matrix verschluesselt, Aimbot nutzt Z-Fallback
+
+            // Name + Health uebernehmen, aber nur wenn der Eintrag sich selbst bestaetigt:
+            // entry_index muss zum gelesenen name_index passen, Health in Band 0-250,
+            // Name druckbares ASCII. Faellt sonst auf die Defaults oben zurueck.
+            if (have_names && nameidx_buf[i] >= 0) {
+                const uint8_t* e = name_ent[i];
+                int32_t e_idx = 0; memcpy(&e_idx, e + cod::name_array::entry_index, 4);
+                int32_t e_hp  = 0; memcpy(&e_hp,  e + cod::name_array::entry_health, 4);
+                if (e_idx == nameidx_buf[i] && e_hp >= 0 && e_hp <= 250) {
+                    const char* src = (const char*)(e + cod::name_array::entry_name);
+                    int n = 0;
+                    while (n < 36 && src[n] >= 0x20 && src[n] <= 0x7E) ++n;
+                    if (n >= 2 && (n == 36 || src[n] == '\0')) { // sauber terminierter Klartext
+                        memcpy(pl.name, src, (size_t)n); pl.name[n] = '\0';
+                        pl.health = e_hp;
+                    }
+                }
+            }
             ++snap.player_count;
         }
 
@@ -686,9 +744,12 @@ static void do_aimbot(const FrameSnap& snap)
         const auto& pl = snap.players[i];
         if (!pl.valid) continue;
 
-        // Echte Bone-Position wenn verfuegbar, sonst Fallback
+        // Gleiche Basis wie das ESP: vorhergesagte Position, sonst zielt der Aimbot
+        // woanders hin als die Box steht.
+        const auto& pr = g_pred[i];
+        const cod::Vec3 base = pr.active ? pr.render_pos : pl.pos;
         cod::Vec3 target = pl.has_bones ? pl.bones[bone_snap_idx]
-            : cod::Vec3{ pl.pos.x, pl.pos.y, pl.pos.z + bone_z_fallback };
+            : cod::Vec3{ base.x, base.y, base.z + bone_z_fallback };
         esp::Vec2i sp{};
         if (!esp::w2s_cam(snap.refdef, snap.cam_pos, target, sp)) continue;
 
@@ -990,6 +1051,10 @@ int main(int, char**)
 
         if (frame < 3) L("[MAIN] snap copy...");
         const auto snap = g_snap[g_front.load(std::memory_order_acquire)]; // Kopie, nicht Referenz (race safety)
+        // Prediction VOR dem Aimbot und ausserhalb des ESP-Zweigs: sonst zielt der
+        // Aimbot auf rohe DMA-Positionen waehrend die Box die vorhergesagte zeigt,
+        // und beim ESP-Ausschalten friert dma_stamp ein → Boxen fliegen beim Einschalten weg.
+        if (snap.valid) update_predictions(snap);
         if (frame < 3) L("[MAIN] aimbot...");
         do_aimbot(snap);
 
@@ -1004,8 +1069,6 @@ int main(int, char**)
         dl->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
 
         if (snap.valid && zx::b_esp) {
-            // Velocity Prediction: extrapoliert Positionen zwischen DMA-Updates
-            update_predictions(snap);
             const cod::Vec3& org = snap.cam_pos;
             const float scx = (float)g_screen_w * 0.5f, scy = (float)g_screen_h * 0.5f;
             const float max_d = (float)zx::i_espdist;
@@ -1052,11 +1115,14 @@ int main(int, char**)
                         apply_alpha(esp::col4a(zx::b_esp_snap_col, 0.8f), da), 1.0f);
                 }
 
-                float box_cx = sh.x;
+                // Mittelpunkt zwischen Kopf- und Fuss-Projektion: perspektivisch liegen
+                // die beiden X nicht uebereinander. Nur sh.x zu nehmen verschiebt die
+                // Box seitlich — sichtbar bei Nahdistanz und am Bildschirmrand.
+                float box_cx = (sh.x + sf.x) * 0.5f;
 
                 if (bh >= 2.0f) {
                     float bw = bh * 0.42f;
-                    esp::Box2D box = { sh.x - bw*0.5f, sh.y, bw, bh, true };
+                    esp::Box2D box = { box_cx - bw*0.5f, sh.y, bw, bh, true };
 
                     // --- Box (alle 4 Styles) ---
                     if (zx::b_esp_box) {

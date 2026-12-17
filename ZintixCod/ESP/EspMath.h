@@ -35,8 +35,10 @@ inline bool w2s_cam(const cod::RefDef& ref, const cod::Vec3& cam, const cod::Vec
 	if (z < 0.01f) return false;
 	const float zInv = 1.0f / z;
 
-	float sx = (breite * 0.5f) * (1.0f - (x / ref.fov.x * zInv));
-	float sy = (hoehe  * 0.5f) * (1.0f - (y / ref.fov.y * zInv));
+	// ref.x/ref.y = Viewport-Ursprung. In Fullscreen 0, im Fenster-/Scaling-Modus
+	// nicht — vorher ignoriert, dadurch war das ganze ESP verschoben.
+	float sx = (float)ref.x + (breite * 0.5f) * (1.0f - (x / ref.fov.x * zInv));
+	float sy = (float)ref.y + (hoehe  * 0.5f) * (1.0f - (y / ref.fov.y * zInv));
 
 	if (!std::isfinite(sx) || !std::isfinite(sy)) return false;
 
@@ -103,7 +105,10 @@ inline Box2D calc_box(const cod::RefDef& ref, const cod::Vec3& cam, const cod::V
 	const float h = sf.y - sh.y;
 	if (h < 2.0f) return { 0, 0, 0, 0, false };
 	const float w = h * 0.42f;
-	return { sh.x - w * 0.5f, sh.y, w, h, true };
+	// Mittelpunkt zwischen Kopf- und Fuss-Projektion: perspektivisch liegen die
+	// beiden X nicht uebereinander. Nur sh.x zu nehmen verschiebt die Box seitlich.
+	const float cx = (sh.x + sf.x) * 0.5f;
+	return { cx - w * 0.5f, sh.y, w, h, true };
 }
 
 struct Corner { Vec2i tl, tr, bl, br; float len; };
